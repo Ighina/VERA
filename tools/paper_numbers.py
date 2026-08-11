@@ -301,6 +301,150 @@ def coverage_macros(wild_dir: Path) -> Macros:
     }
 
 
+def estimate_macros(wild_dir: Path) -> Macros:
+    """The reference-validity layer: candidate universe and the two estimators.
+
+    Deliberately emits the capture--recapture *diagnostic* rather than only the
+    population estimate: on negatively dependent channels the estimate inflates
+    by orders of magnitude, and the observed/expected overlap ratio is what says
+    so.  ``VeraCRNHat`` is emitted for the appendix but must not be quoted as a
+    result -- see the degeneracy discussion in the manuscript.
+    """
+    summary = _read_json(wild_dir / "candidates_summary.json")
+    estimates = _read_json(wild_dir / "estimates.json")
+    m: Macros = {}
+
+    channels = summary.get("channels", {})
+    n_candidates = summary.get("n_candidates")
+    both = channels.get("both")
+    m["VeraNCandidates"] = _int(n_candidates)
+    m["VeraNCandidatePapers"] = _int(summary.get("n_papers"))
+    m["VeraCandHumanOnly"] = _int(channels.get("human_only"))
+    m["VeraCandLLMOnly"] = _int(channels.get("llm_only"))
+    m["VeraCandBoth"] = _int(both)
+    m["VeraCandBothPct"] = _pct(both, n_candidates) if both is not None else None
+
+    patterns = summary.get("patterns", {})
+    m["VeraPatternHzeroLthree"] = _int(patterns.get("H0/L3"))
+    m["VeraPatternHoneLzero"] = _int(patterns.get("H1/L0"))
+    m["VeraPatternHzeroLone"] = _int(patterns.get("H0/L1"))
+
+    cr = estimates.get("capture_recapture", {})
+    diagnostic = cr.get("dependence_diagnostic", {})
+    ci = cr.get("N_hat_ci95") or []
+    m["VeraCRNHat"] = _int(int(cr["N_hat_chapman"])) if cr.get("N_hat_chapman") else None
+    m["VeraCRNHatCI"] = f"[{ci[0]:,.0f}, {ci[1]:,.0f}]" if len(ci) == 2 else None
+    m["VeraCRExpectedOverlap"] = _num(
+        diagnostic.get("expected_overlap_if_independent_at_union"), 0
+    )
+    m["VeraCROverlapRatio"] = _num(diagnostic.get("ratio_observed_to_expected"))
+    m["VeraCRHumanCoverage"] = _num(cr.get("human_coverage_hat"))
+
+    lca = estimates.get("latent_class", {})
+
+    def _fit(variant: str, tag: str) -> None:
+        fit = lca.get(variant, {})
+        prevalence = fit.get("prevalence", {})
+        recall = fit.get("team_recall_human", {})
+        m[f"VeraLCAPrev{tag}"] = _num(prevalence.get("mean"))
+        m[f"VeraLCAPrev{tag}CI"] = (
+            f"[{prevalence['q025']:.3f}, {prevalence['q975']:.3f}]"
+            if "q025" in prevalence else None
+        )
+        m[f"VeraLCARecall{tag}"] = _num(recall.get("mean"))
+        m[f"VeraLCARecall{tag}CI"] = (
+            f"[{recall['q025']:.3f}, {recall['q975']:.3f}]" if "q025" in recall else None
+        )
+
+    _fit("llms_independent", "Independent")
+    _fit("llms_collapsed", "Collapsed")
+    _fit("no_truncation_correction", "NoTruncation")
+
+    bracket = (lca.get("assumption_bracket") or {}).get("team_recall_human", {})
+    m["VeraLCARecallLow"] = _num(bracket.get("low"))
+    m["VeraLCARecallHigh"] = _num(bracket.get("high"))
+
+    fits = [v for v in ("llms_independent", "llms_collapsed", "no_truncation_correction")
+            if v in lca]
+    degenerate = [v for v in fits if (lca[v].get("degeneracy") or {}).get("degenerate")]
+    m["VeraLCANFits"] = _int(len(fits)) or None
+    m["VeraLCANDegenerate"] = _int(len(degenerate)) or None
+    dominant = (lca.get("llms_independent", {}).get("degeneracy") or {}).get("dominant_annotator")
+    m["VeraLCADominantAnnotator"] = (
+        f"\\texttt{{{dominant.replace('_', '-')}}}" if dominant else None
+    )
+    separation = (lca.get("llms_collapsed", {}).get("degeneracy") or {})
+    m["VeraLCAErrorGivenHuman"] = _num(separation.get("p_error_given_human_only"), 2)
+    m["VeraLCAErrorGivenLLM"] = _num(separation.get("p_error_given_llm_only"), 2)
+
+    m["VeraEstimateMatcher"] = estimates.get("matcher")
+    m["VeraEstimateThreshold"] = _num(estimates.get("match_threshold"), 2)
+    return m
+
+
+# Scoring archives written by `score`, keyed by the matcher variant in the
+# filename: the threshold is not stored inside the file, so the suffix is the
+# only record of which run a number came from.
+MATCHER_VARIANTS = {
+    "scores_reference_embedding_t0.72.json": "EmbHigh",   # strictest merge
+    "scores_reference_embedding_t0.62.json": "EmbMid",
+    "scores_reference_embedding_t0.55.json": "EmbLow",    # loosest merge
+    "scores_reference_llm.json": "LLM",
+}
+
+
+def matcher_macros(bench_dir: Path) -> Macros:
+    """Sensitivity of the headline recall to the alignment hyper-parameter.
+
+    Every recall in the paper is conditional on when the matcher calls two
+    differently-worded statements the same error.  Reporting one row would hide
+    a swing larger than any difference between the systems being compared.
+    """
+    m: Macros = {}
+    recalls: List[float] = []
+    for filename, tag in MATCHER_VARIANTS.items():
+        report = _read_json(bench_dir / filename)
+        recall = ((report.get("per_arm") or {}).get("zeroshot") or {}).get("recall")
+        m[f"VeraZeroshotRecall{tag}"] = _num(recall)
+        if isinstance(recall, (int, float)):
+            recalls.append(recall)
+
+    if len(recalls) >= 2 and min(recalls) > 0:
+        m["VeraMatcherSwing"] = f"{max(recalls) / min(recalls):.1f}"
+        m["VeraMatcherRecallLow"] = _num(min(recalls))
+        m["VeraMatcherRecallHigh"] = _num(max(recalls))
+    else:
+        m["VeraMatcherSwing"] = None
+        m["VeraMatcherRecallLow"] = None
+        m["VeraMatcherRecallHigh"] = None
+    return m
+
+
+def annotation_macros(annotation_dir: Path) -> Macros:
+    """Sizes of the manual annotation sheets, counted from the sheets."""
+    import csv
+
+    sheets = {
+        "matcher_calibration.csv": "MatcherCal",
+        "cluster_evaluation.csv": "ClusterEval",
+        "pattern_adjudication.csv": "PatternAdj",
+        "gold_test_set_subset125.csv": "GoldSubset",
+    }
+    m: Macros = {}
+    for filename, tag in sheets.items():
+        path = annotation_dir / filename
+        rows = papers = None
+        if path.is_file():
+            with open(path, encoding="utf-8-sig", newline="") as fh:
+                reader = list(csv.DictReader(fh))
+            rows = len(reader)
+            ids = {r.get("paper_id") for r in reader if r.get("paper_id")}
+            papers = len(ids) or None
+        m[f"VeraNRows{tag}"] = _int(rows)
+        m[f"VeraNPapers{tag}"] = _int(papers)
+    return m
+
+
 def version_macros(wild_dir: Path) -> Macros:
     report = _read_json(wild_dir / "paper_versions.json")
     return {
@@ -345,14 +489,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", default="output")
     parser.add_argument("--out", default="NeurIPS_Paper_Source/numbers.tex")
+    parser.add_argument("--annotation-dir", default="annotation",
+                        help="Directory holding the manual annotation sheets")
     args = parser.parse_args()
 
     wild_dir = Path(args.output_dir) / "wild"
     macros: Macros = {}
     for fn in (corpus_macros, reference_macros, evaluation_macros,
-               taxonomy_macros, coverage_macros, version_macros):
+               taxonomy_macros, coverage_macros, version_macros, estimate_macros):
         macros.update(fn(wild_dir))
-    macros.update(benchmark_macros(Path(args.output_dir) / "benchmark"))
+    bench_dir = Path(args.output_dir) / "benchmark"
+    macros.update(benchmark_macros(bench_dir))
+    macros.update(matcher_macros(bench_dir))
+    macros.update(annotation_macros(Path(args.annotation_dir)))
 
     out = Path(args.out)
     missing = emit(macros, out, source=str(wild_dir))

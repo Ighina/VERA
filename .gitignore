@@ -217,8 +217,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# VERA: regenerable OpenReview fetch cache (77MB; refetched on demand)
+# VERA: regenerable OpenReview fetch caches (refetched on demand)
 data/openreview_cache/
+data/openreview_versions/
 
 # VERA: pipeline outputs. Only the scored benchmark is version-controlled;
 # errors.jsonl and the run backups are large and reproducible from the ledger.

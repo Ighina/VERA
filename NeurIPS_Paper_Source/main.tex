@@ -54,6 +54,7 @@ A second difficulty is that reviewer-reported errors are \emph{claims about} err
   \item \textbf{A two-pass aggregation protocol} that separates \emph{model} disagreement from \emph{reviewer} disagreement, yielding a reviewer reference in which corroboration is counted in reviewers (Section~\ref{sec:reference}).
   \item \textbf{Version-correct verification.} The revision a reviewer read is recovered from review timestamps rather than assumed, and we report how often reviewers of one paper did not read the same document (Section~\ref{sec:versions}).
   \item \textbf{A bottom-up taxonomy} induced from the training papers by two independent routes (Section~\ref{sec:induction}), and a controlled comparison of \textbf{four systems} on a held-out test set --- zero-shot, guided by PaperAudit, guided by SPOT, and guided by the induced taxonomy --- differing only in the guidance given, with paired bootstrap intervals (Sections~\ref{sec:setup}--\ref{sec:results}).
+  \item \textbf{An audit of the reference itself} (Section~\ref{sec:estimation}). Treating reviewers and blind LLM verifiers as two discovery channels, we find they overlap on \VeraCandBothPct\% of \VeraNCandidates{} candidates against \VeraCRExpectedOverlap{} expected under independence, and we show why that near-disjointness defeats both capture--recapture and latent-class estimation of reviewer coverage. We report the diagnostics rather than a point estimate, and state what adjudication would be needed to settle it.
 \end{enumerate}
 
 \section{Related Work}
@@ -173,6 +174,15 @@ With the manually verified test set, targets are the verified errors and we repo
 
 \textbf{Human baseline.} Scoring a reviewer against a reference that reviewer helped build would guarantee them a head start, so humans and models are compared leave-one-reviewer-out: for each (paper, reviewer $r$) the target is the reference restricted to errors reported by reviewers other than $r$, and both $r$ and every model are scored against that same target.
 
+\subsection{Alignment Is a Hyper-parameter, Not an Implementation Detail}
+\label{sec:matcher}
+
+Matching two free-text statements is the operation on which every number here depends: a reported error is ``recovered'' precisely when the matcher declares a system's sentence and a reviewer's sentence to describe the same defect. That decision is governed by a cosine threshold, and it moves the results more than the systems do. Zero-shot recall of the reference is \VeraZeroshotRecallEmbHigh{} at a threshold of $0.72$, \VeraZeroshotRecallEmbMid{} at $0.62$ and \VeraZeroshotRecallEmbLow{} at $0.55$ --- a factor of \VeraMatcherSwing{} driven entirely by an alignment hyper-parameter. An LLM judge asked to decide sameness semantically gives \VeraZeroshotRecallLLM{}.
+
+We therefore treat the threshold as a quantity to be calibrated against human judgement rather than assumed. A stratified sample of \VeraNRowsMatcherCal{} candidate pairs is annotated \texttt{same}/\texttt{related}/\texttt{different} by hand, blinded to the cosine similarity, to which side came from a reviewer and to the similarity band; the threshold maximising agreement with those judgements is the one adopted, and the sensitivity across the whole range is reported alongside every headline number rather than a single row. Because the sample is stratified by similarity band rather than drawn at natural frequency, the \emph{ranking} of thresholds transfers to the corpus while the raw agreement rates do not.
+
+We report results under multiple matchers throughout. A single cosine cut-off is a modelling choice, and one that is capable of manufacturing or erasing the differences the paper is about.
+
 \section{Results}
 \label{sec:results}
 
@@ -228,11 +238,39 @@ With the manually verified test set, targets are the verified errors and we repo
 
 \paragraph{Reviewer agreement.} \VeraReviewerSingleton{} of distinct errors are reported by exactly one reviewer and \VeraReviewerCorroborated{} by more than one; a taxonomy-free verifier pooled over models recovers \VeraPooledWildRecall{} of the reference.
 
+\section{How Complete Is the Reference?}
+\label{sec:estimation}
+
+Sections~\ref{sec:reference}--\ref{sec:results} measure systems \emph{against} the reviewer reference. This section asks the prior question --- how much of the error population that reference contains --- and reports mainly a negative result, because the negative result is the informative one.
+
+The design treats human reviewers (\textbf{H}) and the blind LLM verifiers (\textbf{L}) as two independent discovery channels over the same test papers, and forms the candidate universe $\mathrm{H} \cup \mathrm{L}$. A human vote is \emph{a reviewer, not a mining model}: the mining models all read the same review and are maximally dependent, so they are collapsed by the aggregation of Section~\ref{sec:reference} before reaching this layer. Reviewers are modelled as one exchangeable class, since their identities are paper-specific and per-reviewer parameters are not identifiable across papers; each LLM is identifiable across papers and carries its own sensitivity and specificity. Nothing in this section feeds back into the reference or the benchmark.
+
+\paragraph{The channels barely intersect.} Over \VeraNCandidatePapers{} test papers the universe holds \VeraNCandidates{} candidates: \VeraCandHumanOnly{} raised only by reviewers, \VeraCandLLMOnly{} only by blind LLMs, and \VeraCandBoth{} by both --- an overlap of \VeraCandBothPct\%, against \VeraCRExpectedOverlap{} expected were the channels independent, a ratio of \VeraCROverlapRatio. The two channels are strongly \emph{negatively} dependent: they are not two samples from one error population but detectors of different classes of defect.
+
+\paragraph{Capture--recapture does not survive that.} The estimator assumes the opposite of what the diagnostic shows, and inflates accordingly; we report the diagnostic and not the population estimate. A ratio of observed to expected overlap this far below one is sufficient to reject the model, and no reviewer-coverage figure derived from it is quotable.
+
+\paragraph{Latent class, with a correction the design requires.} A candidate exists only because somebody flagged it, so the all-zero vote pattern is structurally unobservable and the likelihood must be divided by $1 - P(\text{no votes} \mid Z)$. The correction is large and not optional: without it the estimated share of candidates that are real errors reads \VeraLCAPrevNoTruncation{} \VeraLCAPrevNoTruncationCI, against \VeraLCAPrevIndependent{} \VeraLCAPrevIndependentCI{} with it. Any latent-class estimate over discovered candidates that omits zero-truncation is biased upward by construction.
+
+Even corrected, the model does not identify. Estimated team reviewer recall spans \VeraLCARecallLow{} to \VeraLCARecallHigh{} depending only on whether the blind LLMs are treated as independent annotators or as one channel --- the data cannot distinguish ``reviewers find almost nothing'' from ``reviewers find two thirds''. All \VeraLCANDegenerate{} fits are flagged degenerate by the diagnostics we run: the independent fit collapses onto a single annotator (\VeraLCADominantAnnotator, whose fitted sensitivity leaves every other annotator far behind), so the recovered ``latent truth'' is that model's opinion, and the collapsed fit collapses onto a channel, with $P(\text{error} \mid \text{human-only}) = \VeraLCAErrorGivenHuman$ against $P(\text{error} \mid \text{LLM-only}) = \VeraLCAErrorGivenLLM$ --- relabelling \emph{which channel found it} rather than recovering whether it is real.
+
+\paragraph{What we therefore claim.} That human and machine reviewers overlapped on \VeraCandBothPct\% of candidates against \VeraCRExpectedOverlap{} expected under independence is evidence that the two channels detect different classes of defect. We do not report a reviewer-coverage point estimate, and we report the latent-class layer as an attempted validation that failed for a stated and diagnosable reason. Resolving it needs adjudication, not more inference: whether the \VeraPatternHzeroLthree{} candidates on which three blind LLMs agree and no reviewer commented are real errors decides between two readings --- that peer review systematically misses a class of defect, or that agreeing LLMs share a failure mode --- and that is a question for the annotation of Section~\ref{sec:annotation}, not for the estimator.
+
+\section{Manual Adjudication}
+\label{sec:annotation}
+
+Three quantities above are bounded only by human judgement, and each has a purpose-built instrument. The matcher threshold of Section~\ref{sec:matcher} is calibrated on \VeraNRowsMatcherCal{} statement pairs. Whether the induced clusters are categories rather than regions of embedding space is tested by an intruder task over \VeraNRowsClusterEval{} rows, where accuracy indistinguishable from the $1/6$ chance rate is evidence that the partition carries no membership rule a third party could apply. Whether a candidate is a real error is adjudicated on \VeraNRowsPatternAdj{} items sampled \emph{stratified by disagreement pattern}, since the informative patterns are rare at natural frequency; estimates from that sheet are reweighted by the inverse inclusion probability, without which they would overstate exactly the strata the design enriches. That sheet is blinded to which channel raised each candidate, because that is the variable under study.
+
+The gold standard for Table~\ref{tab:main} is \VeraNRowsGoldSubset{} candidates over \VeraNPapersGoldSubset{} test papers, adjudicated \emph{paper by paper} rather than sampled across papers: gold-mode scoring treats the annotated set as exhaustive for the papers it covers, so a system finding on a partially-read paper becomes a spurious false positive. On a simulated partial fill, scoring all test papers against gold covering a subset dropped zero-shot precision by a factor of four, entirely as an artefact of unread papers.
+
 \section{Discussion and Limitations}
 
 \textbf{The reference is weak by construction.} It records what reviewers claimed, de-duplicated --- not what is true. Reviewers miss errors, and the saturation curve over reviewers indicates how far from exhaustive the pool is; reviewers are also sometimes wrong, which is why recall is never called recall against truth and novel findings are never called false positives.
 
 \textbf{Two layers of LLM noise.} Errors enter the reference through a model reading a review, and are recovered by a model reading a paper. Cross-model aggregation addresses the first layer, and the sensitivity of results to the agreement policy is reported; the second is bounded only by the human precision study.
+
+\textbf{Every number is conditional on the matcher.} Section~\ref{sec:matcher} shows a factor-of-\VeraMatcherSwing{} swing in recall across plausible thresholds, which exceeds any difference between the systems compared in Table~\ref{tab:main}. We report multiple matchers rather than one, but a differently-calibrated threshold would move all rows together, and comparisons across papers using different alignment procedures are not meaningful. The candidate universe of Section~\ref{sec:estimation} inherits this: at a threshold that under-merges, the candidate count inflates and the cross-channel overlap is depressed.
+
+\textbf{The completeness of the reference is unresolved.} We can show that reviewers and blind LLMs find largely disjoint sets of defects, but not yet which of them is right about the disjoint part. Until the adjudication of Section~\ref{sec:annotation} is complete, the reference-mode recall in Table~\ref{tab:main} is a lower bound of unknown tightness, and the novel rate is a mixture of genuine discovery and shared model failure in unknown proportion.
 
 \textbf{Domain and venue.} One venue, one year, one field. Whether the induced taxonomy transfers to other conferences, to journals, or outside machine learning is untested. Rejected submissions are also not a random sample of papers: the error distribution is conditioned on rejection.
 
