@@ -332,7 +332,9 @@ def estimate_macros(wild_dir: Path) -> Macros:
     cr = estimates.get("capture_recapture", {})
     diagnostic = cr.get("dependence_diagnostic", {})
     ci = cr.get("N_hat_ci95") or []
-    m["VeraCRNHat"] = _int(int(cr["N_hat_chapman"])) if cr.get("N_hat_chapman") else None
+    # round(), not int(): int() truncates, so 70191.5 would print as 70,191
+    # while estimates.json says 70191.5 — a discrepancy a reader would notice.
+    m["VeraCRNHat"] = _int(round(cr["N_hat_chapman"])) if cr.get("N_hat_chapman") else None
     m["VeraCRNHatCI"] = f"[{ci[0]:,.0f}, {ci[1]:,.0f}]" if len(ci) == 2 else None
     m["VeraCRExpectedOverlap"] = _num(
         diagnostic.get("expected_overlap_if_independent_at_union"), 0
