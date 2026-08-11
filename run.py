@@ -84,6 +84,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                        "audit",
                        # the benchmark route (PAPER_PLAN)
                        "split", "benchmark", "score",
+                       # reference-validity estimation (OPENAI_NEW_METRICS_PLAN)
+                       "candidates", "estimate",
                        # in-the-wild line (REVISED_PLAN.md)
                        "mine", "verify", "reference", "evaluate", "coverage",
                        "cluster", "induce", "compare-clusters", "map-baseline",
@@ -218,8 +220,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="score: cluster-bootstrap draws over papers (0 = off)")
     g.add_argument("--alpha", type=float, default=0.05,
                    help="score: 1-alpha confidence intervals (default 0.05)")
+    g.add_argument("--lca-draws", type=int, default=4000,
+                   help="estimate: Gibbs draws kept per LCA variant (default 4000)")
+    g.add_argument("--lca-burn-in", type=int, default=1000,
+                   help="estimate: Gibbs burn-in (default 1000)")
+    g.add_argument("--no-lca", action="store_true",
+                   help="estimate: capture-recapture only, skip the latent-class model")
     g.add_argument("--proposed-arm", default="induced",
                    help="score: the arm every other arm is compared against")
+    g.add_argument("--restrict-papers", default=None, metavar="JSON",
+                   help="score --mode gold: JSON list of the papers that were "
+                        "annotated exhaustively (written by tools/gold_from_csv.py). "
+                        "Scoring beyond them counts every unread candidate as a "
+                        "false positive.")
+    g.add_argument("--no-per-model", action="store_true",
+                   help="score: skip the per-(arm, model) breakdown. It re-matches "
+                        "each model separately, so with the llm matcher it costs "
+                        "one extra pass per model over every test paper.")
     g.add_argument("--no-wild-zeroshot", action="store_true",
                    help="score: do NOT reuse the taxonomy-free corpus findings "
                         "(data/VERA/zeroshot_error.jsonl) as the zero-shot arm")
@@ -1099,6 +1116,18 @@ def stage_score(args: argparse.Namespace) -> None:
     split = _load_split(args)
     test_papers = set(split.test)
 
+    if args.restrict_papers:
+        allowed = set(json.loads(Path(args.restrict_papers).read_text(encoding="utf-8")))
+        missing = allowed - test_papers
+        if missing:
+            logger.warning("--restrict-papers lists %d paper(s) outside the test split",
+                           len(missing))
+        test_papers &= allowed
+        logger.info("Restricted to %d exhaustively annotated paper(s)", len(test_papers))
+        if not test_papers:
+            logger.error("No overlap between --restrict-papers and the test split.")
+            sys.exit(1)
+
     predictions = [
         r for r in read_records(_predictions_path(args)) if r.paper_id in test_papers
     ]
@@ -1183,6 +1212,7 @@ def stage_score(args: argparse.Namespace) -> None:
         alpha=args.alpha,
         seed=args.seed,
         proposed=args.proposed_arm,
+        per_model=not args.no_per_model,
     )
     if "error" in report:
         logger.error("%s", report["error"])
@@ -1218,6 +1248,110 @@ def stage_score(args: argparse.Namespace) -> None:
         for arm, s in ranking
     )
     print(f"score ({args.mode}, {headline}): {summary} -> {path} and {md_path}")
+
+
+def _candidates_path(args: argparse.Namespace) -> Path:
+    return _wild_dir(args) / "candidates.jsonl"
+
+
+def stage_candidates(args: argparse.Namespace) -> None:
+    """Build the H u L candidate universe with per-channel votes."""
+    from vera.estimate.candidates import build_candidates, pattern_table
+    from vera.wild.reference import read_reference
+
+    ref_path = _reference_path(args)
+    if not ref_path.is_file():
+        logger.error("No reference at %s — run 'reference' first.", ref_path)
+        sys.exit(1)
+
+    records = _dataset_records(args)
+    by_id = {r.error_id: r for r in records}
+    llm = [r for r in records if r.condition == "wild"]
+    if not llm:
+        logger.error(
+            "No blind-LLM findings — run: python run.py verify --condition wild"
+        )
+        sys.exit(1)
+
+    papers = None
+    if args.split_role and args.split_role != "all":
+        split = _load_split(args)
+        papers = split.papers(args.split_role)
+        logger.info("Restricted to %d %s paper(s)", len(papers), args.split_role)
+
+    candidates = build_candidates(
+        read_reference(ref_path), llm, by_id, _matcher_for(args),
+        papers=papers, include_related=args.include_related,
+    )
+    path = _candidates_path(args)
+    with open(path, "w", encoding="utf-8") as fh:
+        for candidate in candidates:
+            fh.write(json.dumps(candidate.to_dict(), ensure_ascii=False) + "\n")
+
+    patterns = pattern_table(candidates)
+    _dump_json(
+        {"n_candidates": len(candidates),
+         "n_papers": len({c.paper_id for c in candidates}),
+         "patterns": patterns,
+         "channels": {
+             ch: sum(1 for c in candidates if c.channel == ch)
+             for ch in ("human_only", "llm_only", "both")}},
+        _wild_dir(args) / "candidates_summary.json",
+    )
+    both = sum(1 for c in candidates if c.channel == "both")
+    print(f"candidates: {len(candidates)} over "
+          f"{len({c.paper_id for c in candidates})} papers "
+          f"({both} found by both channels) -> {path}")
+
+
+def stage_estimate(args: argparse.Namespace) -> None:
+    """Capture-recapture and Bayesian latent-class estimates."""
+    from vera.estimate.candidates import Candidate, pattern_table
+    from vera.estimate.estimators import LCAPrior, capture_recapture, dependence_bracket
+    from vera.estimate.report import render_markdown
+
+    path = _candidates_path(args)
+    if not path.is_file():
+        logger.error("No candidate universe at %s — run 'candidates' first.", path)
+        sys.exit(1)
+    candidates = []
+    with open(path, encoding="utf-8", newline="") as fh:
+        for line in fh:
+            if line.strip():
+                candidates.append(Candidate.from_dict(json.loads(line)))
+    if not candidates:
+        logger.error("The candidate universe is empty.")
+        sys.exit(1)
+
+    report = {
+        "n_candidates": len(candidates),
+        "n_papers": len({c.paper_id for c in candidates}),
+        "matcher": args.matcher,
+        "match_threshold": args.match_threshold if args.matcher == "embedding" else None,
+        "patterns": pattern_table(candidates),
+        "capture_recapture": capture_recapture(candidates),
+    }
+    if not args.no_lca:
+        logger.info("Fitting the latent-class model (%d draws x 3 variants)", args.lca_draws)
+        report["latent_class"] = dependence_bracket(
+            candidates, draws=args.lca_draws, burn_in=args.lca_burn_in,
+            seed=args.seed, prior=LCAPrior(),
+        )
+
+    out = _dump_json(report, _wild_dir(args) / "estimates.json")
+    md = _wild_dir(args) / "estimates.md"
+    md.write_text(render_markdown(report), encoding="utf-8")
+
+    cr = report["capture_recapture"]
+    print(f"estimate: capture-recapture N_hat={cr.get('N_hat_chapman')} "
+          f"(overlap {cr.get('n_overlap')}/{cr.get('n_observed_union')}, "
+          f"dependence ratio "
+          f"{cr.get('dependence_diagnostic', {}).get('ratio_observed_to_expected')})")
+    if "latent_class" in report:
+        bracket = report["latent_class"]["assumption_bracket"]["team_recall_human"]
+        print(f"          LCA team human recall in "
+              f"[{bracket['low']:.3f}, {bracket['high']:.3f}] across the "
+              f"dependence bracket -> {out} and {md}")
 
 
 def stage_coverage(args: argparse.Namespace) -> None:
@@ -1483,6 +1617,8 @@ def main(argv: list[str] | None = None) -> None:
         "verify": stage_verify,
         "reference": stage_reference,
         "evaluate": stage_evaluate,
+        "candidates": stage_candidates,
+        "estimate": stage_estimate,
         "versions": stage_versions,
         "coverage": stage_coverage,
         "cluster": stage_cluster,

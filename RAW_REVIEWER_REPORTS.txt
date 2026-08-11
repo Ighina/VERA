@@ -1,0 +1,38 @@
+                     RAW REVIEWER REPORTS
+                            │
+                 3 mining LLMs per reviewer
+                            │
+                            ▼
+              ┌─────────────────────────┐
+              │ PASS 1: WITHIN REVIEWER │
+              │ semantic alignment      │
+              │ + model support vote    │
+              │ + error/non-error vote  │
+              └────────────┬────────────┘
+                           │
+                  consolidated errors
+                  for each reviewer
+                           │
+                           ▼
+              ┌─────────────────────────┐
+              │ PASS 2: WITHIN PAPER    │
+              │ semantic alignment      │
+              │ + reviewer support      │
+              └────────────┬────────────┘
+                           │
+                           ▼
+                    REFERENCE ERRORS
+                           │
+                           ▼
+                  TEST-SPLIT TARGETS
+                           │
+                           ▼
+                ONE-TO-ONE MATCHING
+                           │
+              ┌────────────┴────────────┐
+              ▼                         ▼
+           matched                   unmatched
+           targets                   findings
+              │                         │
+              ▼                         ▼
+           recall                  novel rate
