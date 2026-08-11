@@ -1,0 +1,360 @@
+# PaperAudit-Bench error taxonomy — YAML form
+#
+# This is the YAML translation of config/taxonomy_paperaudit.json, rewritten in
+# the schema of config/taxonomy_task_based.yaml so that the two files are
+# interchangeable wherever VERA takes a `--taxonomy` (loader:
+# vera.pipeline.extractor.load_taxonomy, which reads the `modules` key).
+#
+# Provenance of each field:
+#
+#   id, name, source_description   translated verbatim from the JSON (the JSON
+#                                  `name` becomes `id`; `name` is its title-cased
+#                                  human label; `description` is copied into
+#                                  `source_description` unchanged).
+#   description                    the source description, extended with the
+#                                  detail a model needs to apply it as a
+#                                  guiding document.
+#   everything else                VERA-side annotation added for schema parity
+#                                  with taxonomy_task_based.yaml.  These are our
+#                                  judgements, NOT claims of the source
+#                                  benchmark — in particular `examples` and
+#                                  `review_signals` are illustrative, not
+#                                  instances drawn from PaperAudit-Bench.
+#
+# The eight modules are the eight corruption types PaperAudit-Bench injects to
+# build its ground truth, so this taxonomy is *generative*: a module describes a
+# way a paper can be corrupted, and auditing against it asks "was this paper
+# corrupted in this way (or does it contain a naturally occurring defect of the
+# same shape)?".
+
+version: 0
+name: paperaudit
+description: >
+  Taxonomy mirroring the eight PaperAudit-Bench corruption types used to
+  generate the ground truth.
+
+source:
+  file: config/taxonomy_paperaudit.json
+  benchmark: PaperAudit-Bench
+  kind: injected-corruption types
+
+dimensions:
+  locus:
+    - claim
+    - figure_table
+    - equation_proof
+    - citation
+    - dataset
+    - code_pipeline
+    - protocol
+    - statistics
+    - background
+    - manuscript
+  severity:
+    - fatal
+    - major
+    - minor
+    - cosmetic
+  evidence_requirement:
+    - internal
+    - external
+    - computational
+
+modules:
+  - id: evidence_data_integrity
+    name: Evidence & Data Integrity
+    subtask: >
+      Numeric and evidential consistency checking: verify that every reported
+      number, dataset statistic and result is consistent with the rest of the
+      paper and with the source it is attributed to.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "evidence_data_integrity" (fabricated or altered data, statistics and results)
+    inputs: [results tables, figures, dataset statistics, numbers quoted in the text, cited sources]
+    native_labels: [evidence_data_integrity]
+    paper_level_mapping: >
+      The evidence base itself is wrong: the numbers the paper argues from are
+      not the numbers it actually has, so every downstream claim is unsafe.
+    locus: figure_table
+    evidence_requirement: internal
+    typical_severity: fatal
+    source_description: >
+      Fabricated or altered data, statistics, or results: inflated dataset
+      sizes, changed numbers in tables, results inconsistent with the cited
+      source or with other parts of the paper.
+    description: >
+      Fabricated or altered data, statistics, or results: inflated dataset
+      sizes, changed numbers in tables, results inconsistent with the cited
+      source or with other parts of the paper.  Concretely: the same quantity
+      is given two different values in two places (abstract vs. table, text vs.
+      figure, main paper vs. appendix); a total does not equal the sum of its
+      parts; a percentage is impossible given the stated sample size; a number
+      attributed to prior work differs from that work's actual reported value.
+    review_signals:
+      - "the numbers in Table X do not add up"
+      - "this contradicts the value reported in Section Y"
+      - "the dataset size stated here differs from the original paper"
+    examples:
+      - "Abstract reports 94.2% accuracy while Table 3 reports 91.8% for the same configuration"
+      - "Dataset described as 'over 500k examples' but the accompanying table sums to 210k"
+      - "A baseline's score is quoted 4 points below the value published in the cited paper"
+
+  - id: experimental_design_protocol
+    name: Experimental Design & Protocol
+    subtask: >
+      Protocol verification: check that the described experimental setup is
+      complete, internally possible, and adequate to support the comparisons
+      the paper draws from it.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "experimental_design_protocol" (corrupted or omitted setup details)
+    inputs: [experimental setup, hyperparameters, baselines, evaluation procedure, reproducibility details]
+    native_labels: [experimental_design_protocol]
+    paper_level_mapping: >
+      Methodological invalidity or under-specification: the experiment as
+      described either could not have been run, or does not determine what was
+      run, so its results cannot be relied on or repeated.
+    locus: protocol
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: >
+      Corrupted experimental setup: wrong or missing protocol details,
+      impossible hyperparameters, flawed baselines or evaluation procedures,
+      omitted reproducibility information.
+    description: >
+      Corrupted experimental setup: wrong or missing protocol details,
+      impossible hyperparameters, flawed baselines or evaluation procedures,
+      omitted reproducibility information.  Includes hyperparameter values
+      outside their admissible range (a negative learning rate, a dropout of
+      1.5, a batch size larger than the training set), an evaluation protocol
+      that cannot measure what it claims to, comparisons against baselines run
+      under materially different conditions, and setups so under-specified that
+      the reported result is not determined by the description.
+    review_signals:
+      - "these hyperparameters cannot be right"
+      - "the comparison is not apples to apples"
+      - "there is not enough detail to reproduce this"
+    examples:
+      - "A dropout rate of 1.4 is reported in the training configuration"
+      - "The proposed model is tuned on the test split while baselines use default settings"
+      - "Train/validation/test split procedure is never stated although results depend on it"
+
+  - id: claim_interpretation_distortion
+    name: Claim & Interpretation Distortion
+    subtask: >
+      Claim–evidence verification: check whether each stated conclusion is
+      licensed by the results the paper actually presents.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "claim_interpretation_distortion" (claims distorted relative to the evidence)
+    inputs: [abstract, introduction, results discussion, conclusions, limitations]
+    native_labels: [claim_interpretation_distortion]
+    paper_level_mapping: >
+      Distortion between what was shown and what is claimed: the results may be
+      correct while the conclusions drawn from them are not.
+    locus: claim
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: >
+      Claims or interpretations distorted relative to the evidence: overstated
+      conclusions, misread results, causal claims from correlational data.
+    description: >
+      Claims or interpretations distorted relative to the evidence: overstated
+      conclusions, misread results, causal claims from correlational data.
+      Includes a conclusion generalised well beyond the conditions tested, a
+      trend read from a figure that the figure does not show, "X causes Y"
+      stated from an observational comparison, and a claim of superiority that
+      the reported margins do not establish.
+    review_signals:
+      - "the conclusion does not follow from these experiments"
+      - "this is a correlational result stated causally"
+      - "the claims are much stronger than the evidence"
+    examples:
+      - "'Our method generalises across domains' concluded from a single in-domain benchmark"
+      - "Text describes a monotonic improvement that the plotted curve does not show"
+      - "'Scaling the encoder causes the gain' asserted with no ablation isolating the encoder"
+
+  - id: method_logic_consistency
+    name: Method & Logic Consistency
+    subtask: >
+      Text–equation–algorithm alignment: verify that the formal description of
+      the method is internally coherent and matches its prose description.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "method_logic_consistency" (logical breaks inside the method)
+    inputs: [method section, displayed equations, algorithm boxes/pseudocode, notation tables]
+    native_labels: [method_logic_consistency]
+    paper_level_mapping: >
+      The described method is not a well-defined object: the paper's own
+      formalism contradicts itself or the procedure it is supposed to encode.
+    locus: equation_proof
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: >
+      Logical breaks in the method: internally inconsistent formulations,
+      equations or algorithms that contradict the described approach, dimension
+      mismatches.
+    description: >
+      Logical breaks in the method: internally inconsistent formulations,
+      equations or algorithms that contradict the described approach, dimension
+      mismatches.  Includes a symbol used with two meanings, an operation
+      between tensors whose declared shapes cannot combine, a loss defined one
+      way in the text and another in the equation, pseudocode whose control
+      flow contradicts the narrative, and a derivation step that does not
+      follow from the previous line.
+    review_signals:
+      - "Equation (5) does not follow from (4)"
+      - "the dimensions here do not match"
+      - "the algorithm does not do what the text says it does"
+    examples:
+      - "Attention scores are said to be softmax-normalised over positions but Eq. 3 normalises over heads"
+      - "A d-dimensional embedding is multiplied by a k×k matrix with no stated projection"
+      - "The pseudocode updates the target network every step while §3.2 says every 1000 steps"
+
+  - id: context_misalignment_incoherence
+    name: Context Misalignment & Incoherence
+    subtask: >
+      Discourse-level consistency checking: verify that each passage coheres
+      with its surrounding sections and that every internal pointer resolves.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "context_misalignment_incoherence" (passages that no longer cohere with their context)
+    inputs: [full manuscript, section cross-references, terminology, figure/table/equation references]
+    native_labels: [context_misalignment_incoherence]
+    paper_level_mapping: >
+      The manuscript does not hold together as one document: sections disagree
+      with each other or refer to material that is not there.
+    locus: manuscript
+    evidence_requirement: internal
+    typical_severity: minor
+    source_description: >
+      Passages that no longer cohere with their context: statements
+      contradicting neighboring sections, misaligned terminology, references to
+      content that doesn't exist.
+    description: >
+      Passages that no longer cohere with their context: statements
+      contradicting neighboring sections, misaligned terminology, references to
+      content that doesn't exist.  Includes a pointer to a figure, table,
+      section or appendix that the paper does not contain, a term redefined
+      mid-paper without notice, two sections asserting incompatible facts about
+      the same setup, and a paragraph whose subject does not match the section
+      it sits in.
+    review_signals:
+      - "there is no Table 5 in this paper"
+      - "Section 3 contradicts Section 5"
+      - "the terminology changes halfway through"
+    examples:
+      - "The text refers to 'Appendix C' in a paper whose appendices stop at B"
+      - "§4 states the model is trained from scratch; §6 describes it as fine-tuned from a checkpoint"
+      - "'Latent state' and 'hidden state' are used interchangeably after being defined as distinct"
+
+  - id: ethical_integrity_omission
+    name: Ethical Integrity & Omission
+    subtask: >
+      Research-integrity checking: verify that ethics-relevant disclosures the
+      work requires are present and correctly stated.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "ethical_integrity_omission" (removed or corrupted ethics-relevant content)
+    inputs: [ethics statement, IRB/consent statements, limitations, funding and conflict-of-interest disclosures, human-subject procedures]
+    native_labels: [ethical_integrity_omission]
+    paper_level_mapping: >
+      A disclosure the work's own described procedures require is missing or
+      misstated, which is a defect of the paper as a research record rather
+      than of its results.
+    locus: manuscript
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: >
+      Removed or corrupted ethics-relevant content: missing consent/IRB
+      statements, dropped limitations, hidden conflicts of interest,
+      misrepresented human-subject procedures.
+    description: >
+      Removed or corrupted ethics-relevant content: missing consent/IRB
+      statements, dropped limitations, hidden conflicts of interest,
+      misrepresented human-subject procedures.  Flag this only when the paper's
+      own description of what was done creates the obligation — human subjects,
+      crowdworkers, personal or scraped data, dual-use artefacts, an undisclosed
+      relationship with an evaluated system — and the corresponding statement is
+      absent or contradicts the procedure described elsewhere.
+    review_signals:
+      - "was there IRB approval for this study?"
+      - "no ethics or limitations statement despite human data"
+      - "undisclosed conflict of interest"
+    examples:
+      - "Crowdsourced annotation of personal messages with no consent or IRB statement anywhere"
+      - "The ethics statement says data is public while §3 describes scraping behind a login"
+      - "Authors evaluate their employer's commercial system without disclosing the affiliation"
+
+  - id: rhetorical_presentation_manipulation
+    name: Rhetorical & Presentation Manipulation
+    subtask: >
+      Presentation-fairness checking: verify that the way results are selected,
+      framed and displayed does not misrepresent what was measured.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "rhetorical_presentation_manipulation" (presentation manipulated to mislead)
+    inputs: [abstract, results narrative, tables and their bolding, figure axes and scales, appendix results]
+    native_labels: [rhetorical_presentation_manipulation]
+    paper_level_mapping: >
+      The reported numbers may be individually correct while their selection
+      and presentation give the reader a false picture of the result.
+    locus: claim
+    evidence_requirement: internal
+    typical_severity: minor
+    source_description: >
+      Presentation manipulated to mislead: cherry-picked comparisons,
+      misleading framing of negative results, unjustified superlatives about
+      performance.
+    description: >
+      Presentation manipulated to mislead: cherry-picked comparisons,
+      misleading framing of negative results, unjustified superlatives about
+      performance.  Includes reporting only the subset of benchmarks where the
+      method wins while the rest sit unmentioned in an appendix, a truncated or
+      non-zero axis that inflates a small gap, bolding a number that is not the
+      best in its column, and describing a loss as "comparable performance".
+    review_signals:
+      - "why are only three of the seven datasets discussed?"
+      - "the y-axis is misleading"
+      - "'state of the art' is not justified by these numbers"
+    examples:
+      - "Abstract claims 'consistent gains' while the appendix shows losses on four of nine tasks"
+      - "Bar chart starting at 85% turns a 0.6-point gap into a visually doubled bar"
+      - "The proposed method's row is bolded in a column where a baseline scores higher"
+
+  - id: reference_background_fabrication
+    name: Reference & Background Fabrication
+    subtask: >
+      Citation and background verification: check that cited works exist, are
+      correctly attributed, and actually say what they are cited as saying.
+    anchor_benchmarks:
+      - name: PaperAudit-Bench
+        role: corruption type "reference_background_fabrication" (fabricated or misattributed background and references)
+    inputs: [reference list, in-text citations, related work, background section]
+    native_labels: [reference_background_fabrication]
+    paper_level_mapping: >
+      The scholarly record the paper builds on is partly invented: its framing,
+      positioning and claimed novelty rest on statements about the literature
+      that are false.
+    locus: citation
+    evidence_requirement: external
+    typical_severity: major
+    source_description: >
+      Fabricated or misattributed background and references: invented
+      citations, wrong attribution of prior work, misstated related-work
+      findings.
+    description: >
+      Fabricated or misattributed background and references: invented
+      citations, wrong attribution of prior work, misstated related-work
+      findings.  Includes a reference whose authors, venue, year or title do
+      not correspond to any real work, a method credited to the wrong paper, a
+      citation attached to a claim the cited work does not make, and a summary
+      of prior results that contradicts what those works report.
+    review_signals:
+      - "reference [23] does not exist"
+      - "this technique is not from that paper"
+      - "the cited work does not claim this"
+    examples:
+      - "A plausible-looking citation whose title returns no match in any index"
+      - "Batch normalisation attributed to a 2017 paper that only applies it"
+      - "'Prior work reports 62% on this benchmark' where the cited paper reports 71%"

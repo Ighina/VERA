@@ -1,0 +1,269 @@
+# SPOT error taxonomy — YAML form
+#
+# This is the YAML translation of config/taxonomy_spot.json, rewritten in the
+# schema of config/taxonomy_task_based.yaml so that the two files are
+# interchangeable wherever VERA takes a `--taxonomy` (loader:
+# vera.pipeline.extractor.load_taxonomy, which reads the `modules` key).
+#
+# Provenance of each field:
+#
+#   id, name, source_description   translated verbatim from the JSON (the JSON
+#                                  `name` becomes `name` and, slugified, `id`;
+#                                  `description` is copied into
+#                                  `source_description` unchanged).
+#   description                    the source description, extended with the
+#                                  detail a model needs to apply it as a
+#                                  guiding document.
+#   everything else                VERA-side annotation added for schema parity
+#                                  with taxonomy_task_based.yaml.  These are our
+#                                  judgements, NOT claims of the SPOT paper — in
+#                                  particular `examples` and `review_signals`
+#                                  are illustrative, not SPOT instances.
+#
+# Note on scope: SPOT's categories were derived from author-confirmed errors in
+# manuscripts spanning the natural sciences, which is why `reagent_identity` and
+# `figure_duplication` appear.  Two consequences for a text-only audit:
+#
+#   * `figure_duplication` is not decidable from extracted text at all — it
+#     needs the rendered images.  It is kept here so the taxonomy stays
+#     faithful to the source, and a text-only run is expected to leave it
+#     empty; that emptiness is a property of the modality, not of the paper.
+#   * `reagent_identity` will be vacuous on ML/CS manuscripts.  Leaving it
+#     unpopulated is the correct outcome, not a miss.
+
+version: 0
+name: spot
+description: Six error categories discovered in the SPOT paper.
+
+source:
+  file: config/taxonomy_spot.json
+  benchmark: SPOT
+  kind: author-confirmed critical errors in published manuscripts
+
+dimensions:
+  locus:
+    - claim
+    - figure_table
+    - equation_proof
+    - citation
+    - dataset
+    - code_pipeline
+    - protocol
+    - statistics
+    - background
+    - manuscript
+  severity:
+    - fatal
+    - major
+    - minor
+    - cosmetic
+  evidence_requirement:
+    - internal
+    - external
+    - computational
+
+modules:
+  - id: equation_proof
+    name: Equation / proof
+    subtask: >
+      Derivation and proof checking: verify that displayed equations, theorems
+      and the steps between them are mathematically correct and follow from the
+      stated assumptions.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Equation / proof" (incorrect mathematical derivations)
+    inputs: [displayed equations, theorems and lemmas, proofs, derivations, stated assumptions]
+    native_labels: [equation_proof]
+    paper_level_mapping: >
+      A formal result the paper relies on is wrong, so any claim resting on it
+      is unsupported regardless of the experiments.
+    locus: equation_proof
+    evidence_requirement: internal
+    typical_severity: fatal
+    source_description: Incorrect mathematical derivations
+    description: >
+      Incorrect mathematical derivations.  A step in a derivation does not
+      follow from the preceding one; a theorem's proof is invalid, incomplete,
+      or silently uses an assumption the stated setting does not grant; a bound
+      or identity does not hold; an algebraic manipulation drops or duplicates a
+      term; the text misstates what a displayed equation implies.
+    review_signals:
+      - "the proof of Theorem 1 is flawed"
+      - "Equation (5) does not follow from (4)"
+      - "this bound requires an assumption that is not stated"
+    examples:
+      - "The gradient of the proposed loss omits the term from the normaliser"
+      - "A convergence proof assumes convexity that the stated objective does not satisfy"
+      - "An inequality is applied in the wrong direction, reversing the conclusion"
+
+  - id: figure_duplication
+    name: Figure duplication
+    subtask: >
+      Image-integrity checking: detect panels or images that are reused,
+      spliced, or otherwise manipulated across a manuscript or between
+      manuscripts.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Figure duplication" (reused or manipulated images)
+    inputs: [figure images and panels, figure captions, supplementary figures]
+    native_labels: [figure_duplication]
+    paper_level_mapping: >
+      Two results presented as independent evidence are in fact the same
+      evidence, so the paper's support for its claims is weaker than it appears
+      — and, if the reuse is undisclosed, an integrity issue in its own right.
+    locus: figure_table
+    evidence_requirement: internal
+    typical_severity: fatal
+    source_description: Reused or manipulated images
+    description: >
+      Reused or manipulated images.  The same image (or a rotated, mirrored,
+      cropped, or rescaled version of it) appears as two different experimental
+      conditions; panels overlap partially; a region shows splicing or cloning
+      artefacts; a figure reappears from an earlier publication without
+      attribution.  Deciding this requires the rendered images — it cannot be
+      settled from extracted text, and reporting it from text alone is a
+      fabrication.
+    review_signals:
+      - "panels 2b and 3d look identical"
+      - "this image also appears in the authors' earlier paper"
+      - "there are visible splice lines in this blot"
+    examples:
+      - "The same micrograph is shown for the control and the treated condition"
+      - "Two 'independent replicates' share an identical noise pattern"
+      - "A panel is a mirrored crop of another panel in the same figure"
+
+  - id: data_inconsistency
+    name: Data inconsistency
+    subtask: >
+      Cross-modal numeric consistency checking: verify that the same quantity
+      is reported consistently across the text, the tables and the figures.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Data inconsistency" (mismatched values between text, tables, and figures)
+    inputs: [results tables, figures, numbers quoted in the text, abstract, appendix]
+    native_labels: [data_inconsistency]
+    paper_level_mapping: >
+      The paper reports two incompatible values for one quantity, so at least
+      one of its stated results is wrong on the paper's own terms.
+    locus: figure_table
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: Mismatched values between text, tables, and figures
+    description: >
+      Mismatched values between text, tables, and figures.  A number in the
+      abstract or body disagrees with the table it summarises; a figure's
+      plotted value disagrees with the tabulated one; sample sizes differ
+      between the methods section and the results; totals do not equal the sum
+      of the reported parts; the same experiment is reported twice with
+      different numbers.
+    review_signals:
+      - "the number in the text does not match Table 2"
+      - "Figure 3 and Table 1 disagree"
+      - "how many samples were there — 120 or 128?"
+    examples:
+      - "Text reports n=48 participants while Table 1 lists 45"
+      - "The abstract's headline improvement is 3.2 points; the results table gives 1.4"
+      - "A bar in Figure 4 sits at 0.71 where the corresponding table cell reads 0.61"
+
+  - id: statistical_reporting
+    name: Statistical Reporting
+    subtask: >
+      Statistical consistency checking: recompute and check reported test
+      statistics, p-values, effect sizes and dispersion measures, and check
+      that the tests used are appropriate for the design.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Statistical Reporting" (misused statistical values or inappropriate tests)
+    inputs: [significance statements, test statistics and p-values, error bars, sample sizes, number of runs]
+    native_labels: [statistical_reporting]
+    paper_level_mapping: >
+      The statistical treatment does not license the comparative claims made
+      from it, so a reported "significant" difference may not exist.
+    locus: statistics
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: Misused statistical values or inappropriate tests
+    description: >
+      Misused statistical values or inappropriate tests.  A reported p-value is
+      inconsistent with its test statistic and degrees of freedom; a test
+      assuming independence is applied to paired or clustered data; multiple
+      comparisons are made with no correction; a difference within the reported
+      variance is called significant; error bars are undefined (SD, SE or CI?)
+      or absent; a conclusion rests on a single run or a single seed.
+    review_signals:
+      - "no error bars or significance tests"
+      - "is this difference significant?"
+      - "the wrong test is used for paired data"
+    examples:
+      - "t(28)=1.94 reported as p<0.01"
+      - "SOTA claimed on a 0.2-point gap with no variance across seeds reported"
+      - "Twenty pairwise comparisons reported at α=0.05 with no correction"
+
+  - id: reagent_identity
+    name: Reagent Identity
+    subtask: >
+      Materials verification: check that the reagents, cell lines, antibodies,
+      organisms or other materials named are correctly identified and
+      internally consistent.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Reagent Identity" (mislabeled or incorrect materials)
+    inputs: [materials and methods, reagent tables, catalogue/RRID identifiers, supplementary protocols]
+    native_labels: [reagent_identity]
+    paper_level_mapping: >
+      The experiment was not performed on what the paper says it was performed
+      on, which invalidates its results independently of the analysis.
+    locus: protocol
+    evidence_requirement: external
+    typical_severity: major
+    source_description: Mislabeled or incorrect materials
+    description: >
+      Mislabeled or incorrect materials.  A catalogue number or RRID does not
+      correspond to the named reagent; a cell line is known to be misidentified
+      or contaminated; an antibody is used for a target it is not validated
+      against; a strain, species or construct is named inconsistently across
+      the manuscript.  This module is discipline-specific — on manuscripts with
+      no wet-lab materials it is expected to stay empty.
+    review_signals:
+      - "this catalogue number is for a different antibody"
+      - "that cell line is on the misidentified list"
+      - "the strain named here differs from the one in the methods"
+    examples:
+      - "A cell line described as breast-derived is a known HeLa contaminant"
+      - "The stated RRID resolves to a different clone than the one named"
+      - "Methods say knock-out, the figure legend says knock-down"
+
+  - id: experiment_setup
+    name: Experiment Setup
+    subtask: >
+      Protocol completeness checking: verify that controls, conditions and
+      procedures are present, correctly reported, and sufficient for the
+      inferences drawn.
+    anchor_benchmarks:
+      - name: SPOT
+        role: error category "Experiment Setup" (missing controls or misreported protocols)
+    inputs: [methods section, experimental conditions, control groups, procedural parameters, supplementary protocols]
+    native_labels: [experiment_setup]
+    paper_level_mapping: >
+      The design cannot support the comparison it is used for: without the
+      missing control or with the misreported procedure, the observed effect is
+      not attributable to the stated cause.
+    locus: protocol
+    evidence_requirement: internal
+    typical_severity: major
+    source_description: Missing controls or misreported protocols
+    description: >
+      Missing controls or misreported protocols.  A necessary negative or
+      positive control is absent; a condition is compared against a baseline
+      that differs in more than the manipulated variable; procedural parameters
+      (durations, concentrations, temperatures, hyperparameters, splits) are
+      omitted or stated inconsistently between the methods and the results;
+      the protocol described could not produce the data shown.
+    review_signals:
+      - "there is no control condition here"
+      - "the protocol in the methods differs from the one in the caption"
+      - "essential parameters of the procedure are missing"
+    examples:
+      - "An intervention arm reported with no untreated control"
+      - "Methods state a 24-hour incubation; the figure legend states 48 hours"
+      - "Two systems compared while differing in both the training data and the objective"

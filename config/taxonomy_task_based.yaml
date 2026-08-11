@@ -1,0 +1,377 @@
+# VERA modular error taxonomy — Version 0
+#
+# Task-centric taxonomy for scientific paper verification (see PLAN.md).
+# Instead of an abstract error taxonomy, each category is a *module*
+# anchored in an existing subtask/benchmark that already operationalises
+# a notion of error.  Each module defines:
+#
+#   id:                 stable machine identifier (used in weak labels)
+#   name:               short human-readable label
+#   subtask:            the concrete verification subtask this module performs
+#   anchor_benchmarks:  existing benchmarks/tools that pin down this subtask
+#   inputs:             which parts of the paper the module consumes
+#   native_labels:      error labels the anchor benchmarks natively produce
+#   paper_level_mapping: how subtask-level errors lift to paper-level errors
+#   description:        what counts as an error under this module
+#   review_signals:     phrases/topics in peer reviews that flag this module
+#   examples:           illustrative instances
+#
+# Cross-cutting dimensions (Step 2 of PLAN.md) are declared once and each
+# module is tagged with its position on them:
+#
+#   locus:               where in the paper the error lives
+#   evidence_requirement: what an annotator needs to verify it
+#                         (internal = paper text only, external = other
+#                         papers/datasets, computational = code execution)
+#   typical_severity:    default severity band when the error is present
+
+version: 0
+
+dimensions:
+  locus:
+    - claim
+    - figure_table
+    - equation_proof
+    - citation
+    - dataset
+    - code_pipeline
+    - protocol
+    - statistics
+    - background
+    - manuscript
+  severity:
+    - fatal
+    - major
+    - minor
+    - cosmetic
+  evidence_requirement:
+    - internal
+    - external
+    - computational
+
+modules:
+  - id: figure_table_claim_alignment
+    name: Figure/Table–Claim Misalignment
+    subtask: >
+      Multimodal scientific claim verification: check whether textual claims
+      referencing figures or tables are actually supported by the presented data.
+    anchor_benchmarks:
+      - name: SciClaimEval
+        role: claim–figure/table factual alignment with supported/contradicted/not-verifiable verdicts
+      - name: ChartQA / SciFig-style chart understanding benchmarks
+        role: define error categories like numeric misread, trend misinterpretation, unit mismatch
+    inputs: [claims referencing figures/tables, figure/table content as rendered in text]
+    native_labels: [supported, contradicted, not_verifiable, numeric_mismatch, trend_mismatch, entity_mismatch]
+    paper_level_mapping: >
+      Internal factual misalignment between narrative and evidence: the paper's
+      story is not backed by its own figures/tables.
+    locus: figure_table
+    evidence_requirement: internal
+    typical_severity: major
+    description: >
+      The text claims something about a figure or table (a number, a trend, a
+      comparison, a best result) that the figure/table does not show, contradicts,
+      or does not allow one to verify.
+    review_signals:
+      - "Table X does not show what the text claims"
+      - "the numbers in Figure Y don't match"
+      - "the improvement claimed in the abstract is not visible in the results"
+    examples:
+      - "Abstract claims +3.2 BLEU but Table 2 shows +1.4 over the strongest baseline"
+      - "Text says the method 'consistently outperforms' baselines, but Figure 3 shows it losing on two of five datasets"
+      - "Claimed monotonic improvement with model size contradicted by the reported curve"
+
+  - id: math_derivation_correctness
+    name: Mathematical / Derivation Error
+    subtask: >
+      Text–equation alignment and proof checking: verify that stated theorems,
+      bounds, derivations and textual statements about equations actually follow
+      from the displayed formulas and assumptions.
+    anchor_benchmarks:
+      - name: miniF2F / ProofNet / PutnamBench (autoformalisation + theorem proving)
+        role: formal verification of mathematical statements in Lean/Coq/Isabelle
+      - name: AstaBench end-to-end discovery tasks
+        role: reproducing computational proofs and derivations
+    inputs: [theorems, lemmas, proofs, displayed equations, textual statements about equations]
+    native_labels: [proof_incorrect, statement_unprovable, assumption_conclusion_mismatch, derivation_step_invalid]
+    paper_level_mapping: >
+      Logical/theorem-level incorrectness: a formal result the paper relies on
+      is wrong, unproven, or does not follow from stated assumptions.
+    locus: equation_proof
+    evidence_requirement: internal
+    typical_severity: fatal
+    description: >
+      A mathematical flaw: an invalid derivation step, a theorem whose proof is
+      wrong or missing a needed assumption, a bound that does not hold, or text
+      that misstates what an equation implies.
+    review_signals:
+      - "the proof of Theorem 1 is flawed"
+      - "Equation (5) does not follow from (4)"
+      - "this bound requires an additional assumption"
+    examples:
+      - "Flawed derivation of a newly proposed loss function's gradient"
+      - "Convergence proof silently assumes convexity that the stated setting does not satisfy"
+      - "Text claims the bound is tight but the derivation only gives an upper bound"
+
+  - id: citation_validity
+    name: Citation Validity Violation
+    subtask: >
+      Citation checking: verify that cited works exist and match their metadata
+      (integrity), and that they actually support the claims they are attached
+      to (support/relevance).
+    anchor_benchmarks:
+      - name: CiteAudit
+        role: detection of hallucinated or falsified citations and metadata errors
+      - name: SciFact / CiteME-style citation attribution tasks
+        role: claim verification against cited sources (supports/refutes/not-enough-info)
+      - name: Research-agent reference-checking skills (CrossRef / Semantic Scholar validation)
+        role: validating reference lists against external indexes
+    inputs: [reference list, in-text citations, claims with attached citations, content of cited works]
+    native_labels: [hallucinated_citation, incorrect_metadata, mismatched_reference,
+                    refutes, not_enough_info, tangential_citation, misrepresented_prior_work]
+    paper_level_mapping: >
+      Citation validity violations: from metadata mistakes and fabricated
+      references to real citations that do not support the attached claim,
+      including misrepresented prior work and manufactured novelty.
+    locus: citation
+    evidence_requirement: external
+    typical_severity: major
+    description: >
+      A citation is invalid: the cited work does not exist, its metadata is
+      wrong, the in-text citation points to the wrong entry — or the cited work
+      is real but does not support the claim it is attached to (tangential,
+      says something different, or is mischaracterised, e.g. to inflate novelty).
+    review_signals:
+      - "reference [23] does not exist"
+      - "this citation appears to be fabricated"
+      - "the cited paper does not say this"
+      - "this is a mischaracterisation of prior work"
+    examples:
+      - "Non-existent citation with plausible-sounding authors, likely LLM-generated"
+      - "Citing a paper for a theoretical guarantee it does not provide"
+      - "Claiming a technique 'has never been explored' despite well-known prior art"
+      - "Describing a baseline's method incorrectly to make the delta look larger"
+
+  - id: reproducibility
+    name: Reproducibility / Code–Paper Mismatch
+    subtask: >
+      Computational reproduction: check whether reported results can be
+      reproduced from the described (or released) code, data and configuration,
+      and whether the description matches the implementation.
+    anchor_benchmarks:
+      - name: CORE-Bench-Hard
+        role: reproduction of computational studies from code and paper
+      - name: SUPER-Expert
+        role: setting up and executing experiments from research repositories
+      - name: E2E-Bench (AstaBench)
+        role: end-to-end experimental pipeline reconstruction
+    inputs: [methods section, experimental setup, released code/configs, appendices]
+    native_labels: [not_reproducible, config_mismatch, underspecified_setup, code_text_inconsistency]
+    paper_level_mapping: >
+      Methodological inconsistency or under-specification: the paper as written
+      does not determine (or contradicts) the experiment that was actually run.
+    locus: code_pipeline
+    evidence_requirement: computational
+    typical_severity: major
+    description: >
+      Reported results cannot plausibly be reproduced from what is described:
+      hyperparameters, splits, or preprocessing are missing or contradict other
+      parts of the paper/code, or the implementation deviates from the described method.
+    review_signals:
+      - "not enough details to reproduce"
+      - "hyperparameters are missing"
+      - "the code does not match the paper"
+    examples:
+      - "Hyperparameters in the main text contradict the appendix or released configs"
+      - "Paper claims a simple architecture but performance requires undocumented tricks"
+      - "Train/test split procedure never specified despite results depending on it"
+
+  - id: data_integrity
+    name: Dataset / Data-Integrity Error
+    subtask: >
+      Data error detection: identify contamination, leakage, label noise and
+      flawed data provenance in the datasets the paper builds on.
+    anchor_benchmarks:
+      - name: Raha (configuration-free tabular error detection)
+        role: detecting erroneous cells/labels in tabular data
+      - name: ML leakage & reproducibility surveys (Kapoor & Narayanan-style catalogues)
+        role: systematic catalogue of leakage and pipeline errors
+    inputs: [dataset descriptions, data collection/annotation procedures, preprocessing steps]
+    native_labels: [contamination, leakage, label_noise, deprecated_dataset, biased_annotation]
+    paper_level_mapping: >
+      Foundational data errors that invalidate downstream results regardless of
+      the correctness of the method itself.
+    locus: dataset
+    evidence_requirement: external
+    typical_severity: fatal
+    description: >
+      The data foundation is flawed: test-set contamination, leakage during
+      preprocessing, systematically noisy or biased labels, deprecated or known-flawed
+      dataset versions used without disclosure.
+    review_signals:
+      - "possible data leakage"
+      - "test set overlaps with training data"
+      - "the annotation process is unreliable"
+    examples:
+      - "Normalising with global statistics computed before the train/test split"
+      - "Pre-trained model was exposed to the evaluation benchmark"
+      - "Crowdsourced labels with unreported low inter-annotator agreement used as gold"
+
+  - id: external_factuality
+    name: External Factual Error
+    subtask: >
+      External claim verification: check claims about prior work, background
+      knowledge, or the state of the field against the actual literature.
+    anchor_benchmarks:
+      - name: OpenFactCheck
+        role: factuality evaluation against an external corpus (unsupported / contradicted / partially supported)
+      - name: LitQA / ScholarQA-CS2
+        role: judging whether answers correctly cite and summarise scientific literature
+    inputs: [introduction, related work, background sections, external literature]
+    native_labels: [unsupported_claim, contradicted_claim, partially_supported_claim]
+    paper_level_mapping: >
+      Incorrect background or mischaracterised state of the field: the paper's
+      framing rests on factually wrong statements about the world or literature.
+    locus: background
+    evidence_requirement: external
+    typical_severity: minor
+    description: >
+      A factual statement about background, prior methods, or known results is
+      wrong or unsupported — independent of any specific citation (covered by
+      citation modules) — e.g., misstating what a known theorem says or what a
+      standard method does.
+    review_signals:
+      - "this statement about X is simply wrong"
+      - "the background section misrepresents the field"
+      - "this is not how method Y works"
+    examples:
+      - "Incorrect summary of a well-known theorem in the background section"
+      - "Claiming transformers cannot handle task X when established results show otherwise"
+      - "Describing a standard metric incorrectly"
+
+  - id: experimental_design
+    name: Experimental Design Flaw
+    subtask: >
+      Protocol verification: assess fairness of comparisons, computational parity,
+      baseline strength, and whether ablations isolate the claimed contribution.
+    anchor_benchmarks:
+      - name: SPOT (methodological error subset)
+        role: author-confirmed methodological errors in manuscripts
+      - name: RPC-Bench / PaperAudit-Bench (methodology categories)
+        role: detection of experimental-protocol errors in research text
+    inputs: [experimental setup, baseline descriptions, ablation studies, compute budgets]
+    native_labels: [unfair_baseline, compute_disparity, missing_ablation, confounded_comparison]
+    paper_level_mapping: >
+      The experiments, even if honestly reported, cannot support the comparison
+      or attribution the paper makes.
+    locus: protocol
+    evidence_requirement: internal
+    typical_severity: major
+    description: >
+      The experimental protocol is unable to support the paper's conclusions:
+      weak or un-tuned baselines, unequal compute/tuning budgets, missing
+      ablations for multi-component methods, or confounded comparisons.
+    review_signals:
+      - "the baselines are too weak"
+      - "an ablation study is needed"
+      - "the comparison is not fair"
+    examples:
+      - "Heavily tuned proposed model compared against default-configuration baselines"
+      - "Proposed method trained 10x longer than baselines without discussion"
+      - "Complex pipeline with no ablation, so the source of the gain is unknown"
+
+  - id: statistical_validity
+    name: Statistical Validity Error
+    subtask: >
+      Statistical reporting verification: check significance claims, variance
+      reporting, seed selection, and internal consistency of reported statistics.
+    anchor_benchmarks:
+      - name: statcheck-style consistency checkers
+        role: recomputing reported test statistics / p-values for internal consistency
+      - name: ML evaluation methodology studies (multiple-seed / variance reporting)
+        role: catalogue errors like single-seed claims and missing significance tests
+    inputs: [results tables, significance statements, variance/error bars, number of runs]
+    native_labels: [inconsistent_statistics, missing_significance_test, cherry_picked_seed, unreported_variance]
+    paper_level_mapping: >
+      Empirical evidence whose statistical treatment does not license the
+      comparative or superiority claims made from it.
+    locus: statistics
+    evidence_requirement: internal
+    typical_severity: major
+    description: >
+      Statistical treatment of results is invalid or misleading: differences
+      within noise claimed as improvements, no variance across seeds, reported
+      statistics that are internally inconsistent, selective reporting of runs.
+    review_signals:
+      - "no error bars / significance tests"
+      - "is this difference significant?"
+      - "results from a single seed"
+    examples:
+      - "Claiming SOTA on a 0.2-point difference with no variance reported"
+      - "Best-seed results reported while variance across seeds is hidden"
+      - "Validation-set performance reported as test-set performance"
+
+  - id: claim_calibration
+    name: Overclaiming / Claim–Evidence Miscalibration
+    subtask: >
+      Claim–conclusion verification: check whether stated conclusions,
+      generalisation claims, and rhetorical framing are licensed by the
+      presented evidence.
+    anchor_benchmarks:
+      - name: SPOT (factual/interpretation error subset)
+        role: author-confirmed over-interpretation errors
+      - name: Literature-understanding tasks in AstaBench
+        role: misalignment between evidence and stated conclusions as inferential reading errors
+    inputs: [abstract, introduction, conclusions, limitations section, results]
+    native_labels: [overgeneralisation, causal_overclaim, capability_overclaim, hype_language]
+    paper_level_mapping: >
+      Distortion between what was shown and what is claimed: the results may be
+      correct, but the conclusions drawn from them are not.
+    locus: claim
+    evidence_requirement: internal
+    typical_severity: minor
+    description: >
+      Conclusions overstate the evidence: universal claims from narrow
+      evaluations, causal language for correlational findings, anthropomorphic
+      capability claims, or marketing rhetoric replacing precise statements.
+    review_signals:
+      - "the claims are too strong"
+      - "overclaiming"
+      - "the conclusion does not follow from the experiments"
+    examples:
+      - "Claiming 'generalisation' from a single narrow dataset"
+      - "'The model learns to reason' asserted from pattern-matching evidence"
+      - "Rebranding a known statistical technique as a novel neural method"
+
+  - id: manuscript_critical_error
+    name: Holistic Critical Error (SPOT-style)
+    subtask: >
+      Whole-manuscript error spotting: identify author-confirmed-critical-class
+      errors that do not decompose cleanly into the other modules.
+    anchor_benchmarks:
+      - name: SPOT
+        role: manuscripts with author-confirmed critical errors (factual, methodological, other) anchored to sections
+      - name: PaperAudit-Bench / RPC-Bench
+        role: emerging paper-level error detection benchmarks with their own taxonomies
+    inputs: [full manuscript]
+    native_labels: [critical_factual_error, critical_methodological_error, critical_other]
+    paper_level_mapping: >
+      Direct import of paper-level critical error labels; the catch-all module
+      that keeps the taxonomy incrementally extensible (new benchmarks land here
+      first, then graduate into dedicated modules).
+    locus: manuscript
+    evidence_requirement: internal
+    typical_severity: fatal
+    description: >
+      A critical error that invalidates a central claim of the paper but is not
+      captured by any dedicated module above — e.g., an internal contradiction
+      across sections, a fundamentally miscast problem setup, or an undisclosed
+      ethical/dual-use issue central to the contribution.
+    review_signals:
+      - "this invalidates the main result"
+      - "fatal flaw"
+      - "the paper contradicts itself"
+    examples:
+      - "Methods section describes an algorithm inconsistent with the pseudocode actually evaluated"
+      - "Problem setup assumes access to information unavailable at test time, unmentioned anywhere"
+      - "Central contribution rests on an experiment the paper itself later disavows"

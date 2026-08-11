@@ -1,1 +1,1 @@
-"""Data loading for PeerRead dataset."""
+"""Peer-review dataset loading (PeerRead, OpenReview, generic JSONL)."""

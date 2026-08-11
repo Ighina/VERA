@@ -1,0 +1,248 @@
+\documentclass{article}
+
+% Pass 'final' for camera-ready version, or leave empty for submission mode
+\usepackage[sglblindworkshop]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+
+% Numbers are generated from the pipeline outputs, never typed by hand:
+%   python tools/paper_numbers.py --output-dir output --out NeurIPS_Paper_Source/numbers.tex
+% Quantities from stages that have not run yet render as a red [TBD].
+\input{numbers}
+
+\title{VERA: A Bottom-Up Benchmark for Machine Learning Academic Papers' Error Verification based on Human Reviews from Peer-Reviewed Rejections}
+
+\author{
+  Your Name \\
+  Department of Computer Science\\
+  University Name\\
+  \texttt{email@university.edu} \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Automated scientific verification is evaluated almost entirely on benchmarks built from synthetic errors injected into accepted papers or from extreme errors found in retractions. Neither reflects the distribution of flaws that actually causes rejection in peer review. We construct an ``in-the-wild'' resource from \VeraNPapers{} rejected ICLR 2024 submissions and their \VeraNReviews{} public reviews, using a taxonomy-agnostic extraction pipeline that separates \emph{errors} --- claims that are wrong, unsupported, or internally inconsistent --- from the far more common \emph{non-error objections} about novelty, significance, scope and clarity. Only \VeraErrorShare\% of the objections our extractors recover from those reviews are truth-apt errors at all, which bounds how much of peer review any verification system can be asked to reproduce. Because three models reading one review produce three noisy transcriptions of a single claim rather than three pieces of evidence, we aggregate in two passes --- across extraction models, then across reviewers --- to obtain a de-duplicated reviewer reference in which support is measured in reviewers. On a held-out test set we then compare four systems that differ only in the guidance they receive --- zero-shot, guided by the PaperAudit taxonomy, guided by the SPOT taxonomy, and guided by a taxonomy induced from the training papers --- with paired bootstrap intervals over papers, alongside a leave-one-reviewer-out human baseline that scores humans and models against an identical target. \textcolor{red}{[Headline result pending: see Table~\ref{tab:main}.]}
+\end{abstract}
+
+\section{Introduction}
+
+The surge in scientific submissions has intensified the need for automated verification tools, but evaluating them requires benchmarks that reflect the technical flaws encountered in ordinary peer review. Current benchmarks take one of two routes: \emph{synthetic error injection}, as in \textbf{PaperAudit-Bench} \citep{paperaudit} and \textbf{FLAWS} \citep{flaws}, or the aggregation of \emph{extreme errors} from retractions and post-publication commentary, as in \textbf{SPOT} \citep{spot}.
+
+Both suffer distribution shift, in opposite directions. Injected errors are placed by a generator that knows where it put them, and are drawn from a list written in advance; retraction-derived errors are the long tail of fundamental failure, not the methodological flaws that decide the fate of a typical submission. The population of interest --- papers that a competent reviewer judged not yet correct enough to publish --- is captured by neither.
+
+We therefore build the resource from rejected submissions and the reviews that rejected them. This makes a difficulty explicit that injected benchmarks define away: \textbf{most of what reviewers object to is not an error}. Of the objections our extractors recover, only \VeraErrorShare\% are truth-apt claims about correctness (measured per extraction record, before the cross-model aggregation of Section~\ref{sec:reference}); the remaining \VeraObjectionShare\% are judgements of value --- most often \VeraObjKindOne{} (\VeraObjKindOnePct\% of objections), \VeraObjKindTwo{} (\VeraObjKindTwoPct\%) and \VeraObjKindThree{} (\VeraObjKindThreePct\%). A verification system cannot be credited or blamed for those, and a benchmark that does not separate them measures a mixture of two different tasks.
+
+A second difficulty is that reviewer-reported errors are \emph{claims about} errors, not verified errors, and they are recovered by an LLM reading the review, which introduces a second layer of noise on top of the reviewer's own. We treat both explicitly: transcription noise is removed by requiring agreement across independent extraction models before an item is attributed to a reviewer, and the residual reference is reported as a weak reference to be discounted by a human precision study, never as ground truth.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item \textbf{An in-the-wild corpus.} \VeraNPapers{} rejected ICLR 2024 submissions with \VeraNReviews{} reviews (\VeraReviewersPerPaper{} per paper), mined by \VeraNMiningModels{} independent LLMs into \VeraNMineRecords{} objection records, each labelled error or non-error under one operational definition (Section~\ref{sec:definition}).
+  \item \textbf{A two-pass aggregation protocol} that separates \emph{model} disagreement from \emph{reviewer} disagreement, yielding a reviewer reference in which corroboration is counted in reviewers (Section~\ref{sec:reference}).
+  \item \textbf{Version-correct verification.} The revision a reviewer read is recovered from review timestamps rather than assumed, and we report how often reviewers of one paper did not read the same document (Section~\ref{sec:versions}).
+  \item \textbf{A bottom-up taxonomy} induced from the training papers by two independent routes (Section~\ref{sec:induction}), and a controlled comparison of \textbf{four systems} on a held-out test set --- zero-shot, guided by PaperAudit, guided by SPOT, and guided by the induced taxonomy --- differing only in the guidance given, with paired bootstrap intervals (Sections~\ref{sec:setup}--\ref{sec:results}).
+\end{enumerate}
+
+\section{Related Work}
+
+\textbf{LLMs in Automated Peer Review.} Large Language Models are increasingly applied to scientific feedback, evolving from grammar aids to structured review generators. \citet{reviewer2} introduced \textbf{Reviewer2}, which models review aspect distributions to generate detailed critiques and avoid generic responses. Google's \textbf{Paper Assistant Tool} \citep{google_pat} uses deep inference scaling to identify objective mathematical and logical errors. To ensure groundedness, \citet{factreview} proposed \textbf{FactReview}, which cross-checks author claims against literature and execution traces. \citet{isotonic} frames verification of paper quality as a statistical estimation problem, leveraging author self-assessments to denoise review signals.
+
+\textbf{Scientific Error Detection Benchmarks.} \textbf{Synthetic benchmarks}, including \textbf{FLAWS} \citep{flaws} and \textbf{PaperAudit-Bench} \citep{paperaudit}, inject claim-invalidating modifications into accepted papers to obtain scalable ground truth. \textbf{Real-world benchmarks} such as \textbf{SPOT} \citep{spot} and \textbf{PRISMM-Bench} \citep{prismm} aggregate errors identified in the wild: SPOT collects author-confirmed errors from retractions, while PRISMM-Bench targets multimodal inconsistencies between text and visual elements. \textbf{CiteCheck} \citep{citecheck} addresses citation hallucination by grounding references in external scholarly sources. We address the gap between these extremes by working on the errors that ordinary rejection is made of.
+
+\textbf{Taxonomies and Methodology.} \citet{huidrom2023towards} identify a high-level consensus for semantic errors as content omission, addition and substitution. \textbf{BAGELS} \citep{bagels} showed that LLMs can extract research limitations from OpenReview comments and induce a bottom-up taxonomy. The \textbf{alt-test} \citep{alt-test} provides a procedure for deciding when an LLM judge aligns with human consensus more closely than a randomly chosen human does. We build on these extraction-based methodologies, adding the error/non-error separation and the cross-model aggregation that a correctness-focused reference requires.
+
+\section{Corpus Construction}
+\label{sec:corpus}
+
+\subsection{Source and Selection}
+
+We fetch every submission with a \texttt{Rejected\_Submission} venue id for ICLR 2024 from the OpenReview API, together with its official reviews. Papers without public reviews, or whose PDF yields no extractable text, are dropped. Reviews are kept \textbf{per reviewer} rather than concatenated: reviewer isolation is what makes reviewer-versus-reviewer agreement measurable at all, and it is the unit the aggregation in Section~\ref{sec:reference} needs. The corpus statistics are given in Table~\ref{tab:corpus}.
+
+\subsection{Which Version of the Paper Was Reviewed}
+\label{sec:versions}
+
+An OpenReview submission is a sequence of revisions. Requesting the PDF by forum id returns the revision current \emph{today}, which for a rejected submission is typically a post-rebuttal version --- a paper the reviewers never read. Verifying that document against errors mined from those reviews compares a model's reading of one text with humans' reading of another, and every error the authors repaired during discussion becomes a spurious miss.
+
+We therefore resolve the revision from timestamps: the PDF is taken to be the last revision posted at or before the \emph{first} review of that paper, which is the version every reviewer certainly had. We do not assume that all reviewers read the same version --- authors may revise while reviews are being written --- but measure it: a paper is flagged when a PDF revision landed strictly between its first and last review. This affects \VeraRevisedDuringReviewRate{} of papers (\VeraRevisedDuringReview{} of \VeraNVersioned{}), and every extracted record carries the revision it was produced against.
+
+\subsection{What Counts as an Error}
+\label{sec:definition}
+
+One definition is used verbatim in every prompt of every condition; if the conditions disagreed about what an error is, their coverage numbers would not be comparable.
+
+An \textbf{error} is a defect that makes a specific statement in the paper wrong, unsupported, or internally inconsistent, such that a well-informed reader would conclude that the statement as written is not correct. An error is \emph{truth-apt}: it could in principle be settled by pointing at the paper, its code, its data, or the external literature. A \textbf{non-error objection} is a judgement about the paper's value or presentation that could be granted in full while every statement in the paper remains true --- insufficient novelty, limited significance, narrow scope, missing (but not contradicted) experiments, weak writing, poor framing, venue fit. Severity is irrelevant to the distinction: an arithmetic slip is an error, and a decisive objection to a paper's importance is not.
+
+The boundary is fixed by worked cases given in the prompt: ``Table 2 does not show the claimed $+3$ BLEU'' is an error, ``the baselines are weak choices'' is not, but ``the baselines are tuned unfairly, so Table 2's comparison is invalid'' is; ``this is not novel'' is not an error, while ``the paper claims to be first, but [X] did this in 2019'' is; ``Section 3 is unclear'' is not, while ``Section 3 contradicts Section 5'' is.
+
+\subsection{Mining: One Reviewer at a Time}
+
+Each (paper, reviewer, model) triple is one extraction call. The model sees a single review plus the paper's title and abstract --- the body is deliberately withheld so that the model reports what the reviewer claimed rather than beginning to verify the paper, which would blur the distinction between the mining and verification conditions. It must emit one item per distinct objection, each with a verbatim quote from the review, and must classify each as error or non-error. Items are recorded as the reviewer stated them, including when the reviewer is likely wrong: the mining stage transcribes, it does not adjudicate.
+
+\begin{table}[t]
+  \centering
+  \caption{The mined corpus. Errors and non-error objections are separated by the definition in Section~\ref{sec:definition}; shares of reported errors are over the error subset only.}
+  \label{tab:corpus}
+  \begin{tabular}{lr}
+    \toprule
+    Papers (rejected, ICLR 2024) & \VeraNPapers \\
+    Official reviews & \VeraNReviews \\
+    Reviews per paper (mean) & \VeraReviewersPerPaper \\
+    Independent mining models & \VeraNMiningModels \\
+    \midrule
+    Mined objection records & \VeraNMineRecords \\
+    \quad errors & \VeraNMineErrors{} (\VeraErrorShare\%) \\
+    \quad non-error objections & \VeraNMineObjections{} (\VeraObjectionShare\%) \\
+    \midrule
+    Reported errors by severity & fatal \VeraSevFatal\%, major \VeraSevMajor\%, \\
+                                & minor \VeraSevMinor\%, cosmetic \VeraSevCosmetic\% \\
+    Reported errors by evidence needed & internal \VeraVerifInternal\%, external \VeraVerifExternal\%, \\
+                                       & computational \VeraVerifComputational\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+That \VeraVerifInternal\% of reported errors are marked settleable from the paper text alone is what makes automatic verification of this corpus plausible at all; the \VeraVerifComputational\% needing code execution mark the ceiling for any text-only system.
+
+\section{The Reviewer Reference}
+\label{sec:reference}
+
+\subsection{Why Aggregation Is Necessary}
+
+Mining yields one record per (paper, reviewer, model). Three models reading one review do not provide three pieces of evidence about the paper --- they provide three noisy transcriptions of one reviewer's claim. Using those records directly as a reference multiplies every reviewer who was read consistently, and admits any single model's misreading into the ground truth unchallenged. The correction is to aggregate in two passes, in an order that keeps the two kinds of disagreement apart.
+
+\paragraph{Pass 1: within a reviewer, across models.} \emph{What did this reviewer actually report?} The records of one (paper, reviewer) are aligned across models, and an item is attributed to that reviewer only when at least $\lceil m/2 \rceil$ of the $m$ models that ran on the review reported it (with $m=2$, both). The denominator comes from the run ledger, so a model that ran and legitimately found nothing still counts as a vote. Error versus non-error is voted on the same way, since models disagree about that on \VeraSplitVoteRate{} of items.
+
+\paragraph{Pass 2: within a paper, across reviewers.} \emph{Which distinct errors does this paper have?} The surviving per-reviewer items are aligned across reviewers, so support is finally counted in reviewers --- the unit that carries evidential weight, since two reviewers agreeing is evidence while two models agreeing is a fact about transcription.
+
+Alignment in both passes uses the same matcher, either embedding similarity over the error statements or an LLM judge, and we report both as a robustness check.
+
+\subsection{What the Aggregation Removes}
+
+Of \VeraKeptUnion{} candidate items, \VeraSingleExtractorRate{} were reported by only one model; mean support across models is \VeraExtractorSupport{}. The three policies keep \VeraKeptUnion{} (union), \VeraKeptMajority{} (majority) and \VeraKeptAll{} (unanimous) items respectively, and we report the sensitivity of every downstream number to that choice. The resulting reference holds \VeraRefNErrors{} distinct reviewer-reported errors over \VeraRefNPapers{} papers (\VeraRefPerPaper{} per paper), of which \VeraRefCorroborated{} were reported by more than one reviewer and \VeraRefSingleton{} by exactly one.
+
+The singleton rate is itself a headline: if most reported errors are raised by a single reviewer, then no single review can serve as ground truth, and a verifier's failure to reproduce one reviewer says little about the verifier.
+
+\section{Taxonomy Induction}
+\label{sec:induction}
+
+The proposed taxonomy is induced from the \emph{training} papers only, by two independent routes so that the resulting categories are not an artefact of one method: embedding-based clustering of the error statements, with $k$ chosen by a silhouette sweep and checked for stability under bootstrap resampling, and an LLM-judge route that induces candidate categories per batch, merges them into one flat taxonomy, and then assigns every error. The two partitions are compared by adjusted Rand index. Following the cost argument of PAPER\_PLAN §3.2, induction runs on a random sample of \VeraNInductionSample{} training papers rather than all \VeraNTrain: categorical themes saturate long before the corpus does.
+
+We also test the coverage of each pre-defined taxonomy directly, by asking a judge to map every observed error onto it, with an explicit ``none'' option and a rule against retreating to the most general-sounding module. This yields an \emph{outside rate} (errors no module covers) and \emph{dead modules} (modules nothing ever lands in), which is the out-of-distribution analysis the comparison in Section~\ref{sec:results} then confirms behaviourally.
+
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Split}
+
+Papers are split \VeraTestRatio{} test / rest train by a hash of the paper id, frozen to disk before any induction runs, and never recomputed: \VeraNTrain{} training papers and \VeraNTest{} held out. Assignment by hash rather than by shuffling means the split is stable as the corpus grows --- a paper already in train stays in train --- so extending the scrape cannot silently move a test paper into the induction set. The test papers are used by nothing except Section~\ref{sec:results}.
+
+\subsection{The Four Systems}
+\label{sec:arms}
+
+The core comparison holds everything fixed except the guidance the model is given. Each system is one call per (paper, model) on the test set, with the same paper text, the same definition of an error, the same output schema and the same decoding parameters; the taxonomy-free system reuses the identical prompt skeleton with the taxonomy section removed. The systems are:
+
+\begin{enumerate}
+  \item \textbf{Zero-shot} --- no guiding categories; the model reports errors in its own terms.
+  \item \textbf{PaperAudit taxonomy} \citep{paperaudit} --- guided by the eight \emph{a priori} corruption types used to build a synthetic benchmark.
+  \item \textbf{SPOT taxonomy} \citep{spot} --- guided by the six categories derived from retractions across the natural sciences.
+  \item \textbf{Induced taxonomy (ours)} --- guided by the categories induced from the training papers.
+\end{enumerate}
+
+In the three guided systems every finding is tagged with a module, or with \texttt{none} when no module fits; \texttt{none} findings are kept rather than dropped, since errors outside a taxonomy are a result about that taxonomy. Two SPOT categories cannot apply here --- \texttt{figure\_duplication} needs the rendered images, and \texttt{reagent\_identity} presupposes wet-lab materials --- and we report them as unpopulated by construction rather than as failures of the system.
+
+\subsection{Metrics}
+
+Findings are matched to targets bipartitely, per paper, so a system is matched against the targets and never merged into them.
+
+With the manually verified test set, targets are the verified errors and we report \textbf{Precision}, \textbf{Recall} and \textbf{F1}. Before that verification exists, targets are the mined reviewer reference and we report \textbf{recall} of it together with a \textbf{novel rate}; those unmatched findings are \emph{novel}, not \emph{false}, because the reviewer pool is incomplete and a finding no reviewer made may be a real error nobody caught. Table~\ref{tab:main} states which target set it is showing.
+
+\textbf{Confidence intervals} come from a cluster bootstrap over \emph{papers} (\VeraBootstrapDraws{} draws), not over individual predictions: findings within a paper are strongly correlated, so resampling predictions independently would understate the variance. Systems are compared to the proposed one by a \textbf{paired} bootstrap on the same resampled paper sets, which cancels the between-paper variance the systems share; resampling costs no additional API calls.
+
+\textbf{Human baseline.} Scoring a reviewer against a reference that reviewer helped build would guarantee them a head start, so humans and models are compared leave-one-reviewer-out: for each (paper, reviewer $r$) the target is the reference restricted to errors reported by reviewers other than $r$, and both $r$ and every model are scored against that same target.
+
+\section{Results}
+\label{sec:results}
+
+\begin{table}[t]
+  \centering
+  \caption{The four systems on the \VeraNTest{} held-out test papers, against \VeraNTestTargets{} targets (\VeraScoreMode). Brackets are \VeraBootstrapDraws-draw cluster-bootstrap 95\% intervals over papers.}
+  \label{tab:main}
+  \begin{tabular}{llrrr}
+    \toprule
+    System & Findings & Precision & Recall & F1 \\
+    \midrule
+    Zero-shot & \VeraArmZeroshotFindings & \VeraArmZeroshotPrecision{} \VeraArmZeroshotPrecisionCI & \VeraArmZeroshotRecall{} \VeraArmZeroshotRecallCI & \VeraArmZeroshotFone{} \VeraArmZeroshotFoneCI \\
+    PaperAudit \citep{paperaudit} & \VeraArmPaperauditFindings & \VeraArmPaperauditPrecision{} \VeraArmPaperauditPrecisionCI & \VeraArmPaperauditRecall{} \VeraArmPaperauditRecallCI & \VeraArmPaperauditFone{} \VeraArmPaperauditFoneCI \\
+    SPOT \citep{spot} & \VeraArmSpotFindings & \VeraArmSpotPrecision{} \VeraArmSpotPrecisionCI & \VeraArmSpotRecall{} \VeraArmSpotRecallCI & \VeraArmSpotFone{} \VeraArmSpotFoneCI \\
+    \midrule
+    Induced (ours) & \VeraArmInducedFindings & \VeraArmInducedPrecision{} \VeraArmInducedPrecisionCI & \VeraArmInducedRecall{} \VeraArmInducedRecallCI & \VeraArmInducedFone{} \VeraArmInducedFoneCI \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table}[t]
+  \centering
+  \caption{Paired bootstrap: \VeraHeadlineMetric{} of the induced taxonomy minus each baseline, on shared resamples of the test papers. An interval excluding zero is a difference this test set supports.}
+  \label{tab:paired}
+  \begin{tabular}{lrcr}
+    \toprule
+    Induced $-$ & Difference & 95\% CI & $p$ \\
+    \midrule
+    Zero-shot  & \VeraDiffZeroshot  & \VeraDiffZeroshotCI  & \VeraDiffZeroshotP \\
+    PaperAudit & \VeraDiffPaperaudit & \VeraDiffPaperauditCI & \VeraDiffPaperauditP \\
+    SPOT       & \VeraDiffSpot      & \VeraDiffSpotCI      & \VeraDiffSpotP \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Where the imported taxonomies fail.} Mapping the observed errors onto each pre-defined taxonomy gives the share that fits no module and the modules nothing lands in: \VeraOutsideTaskBased{} outside with \VeraDeadTaskBased{} of \VeraNModulesTaskBased{} dead for the task-based taxonomy, \VeraOutsidePaperAudit{} with \VeraDeadPaperAudit{} of \VeraNModulesPaperAudit{} for PaperAudit, and \VeraOutsideSpot{} with \VeraDeadSpot{} of \VeraNModulesSpot{} for SPOT. This is the distribution shift stated structurally: a taxonomy written for injected corruptions or for retractions carries modules that never fire on real rejections, and lacks modules for errors that do.
+
+\paragraph{Induced taxonomy.} The embedding route selects $k=\VeraEmbeddingK$ (silhouette \VeraEmbeddingSilhouette), the LLM route induces \VeraInducedK{} categories, and the two partitions agree at adjusted Rand \VeraRouteARI.
+
+\begin{table}[t]
+  \centering
+  \caption{Human versus model, leave-one-reviewer-out: recall of the errors reported by the \emph{other} reviewers of the same paper, over \VeraLOOFolds{} folds.}
+  \label{tab:loo}
+  \begin{tabular}{lr}
+    \toprule
+    & Recall of held-out reviewers' errors \\
+    \midrule
+    Human reviewer & \VeraHumanLOO \\
+    Best model & \VeraBestModelLOO \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Reviewer agreement.} \VeraReviewerSingleton{} of distinct errors are reported by exactly one reviewer and \VeraReviewerCorroborated{} by more than one; a taxonomy-free verifier pooled over models recovers \VeraPooledWildRecall{} of the reference.
+
+\section{Discussion and Limitations}
+
+\textbf{The reference is weak by construction.} It records what reviewers claimed, de-duplicated --- not what is true. Reviewers miss errors, and the saturation curve over reviewers indicates how far from exhaustive the pool is; reviewers are also sometimes wrong, which is why recall is never called recall against truth and novel findings are never called false positives.
+
+\textbf{Two layers of LLM noise.} Errors enter the reference through a model reading a review, and are recovered by a model reading a paper. Cross-model aggregation addresses the first layer, and the sensitivity of results to the agreement policy is reported; the second is bounded only by the human precision study.
+
+\textbf{Domain and venue.} One venue, one year, one field. Whether the induced taxonomy transfers to other conferences, to journals, or outside machine learning is untested. Rejected submissions are also not a random sample of papers: the error distribution is conditioned on rejection.
+
+\textbf{Text only.} Figures are consumed as extracted text, so error types that require the rendered image --- duplicated panels, misleading axes --- cannot be detected here, and their absence from our results is a property of the modality, not of the papers.
+
+\section{Conclusion}
+
+Errors that cause rejection are not the errors that synthetic benchmarks inject, and most of what reviewers object to is not an error at all. Building a verification resource from rejected submissions makes both facts measurable, provided that the noise introduced by reading reviews with language models is separated from the disagreement between reviewers themselves --- which is what the two-pass aggregation is for, and what makes a like-for-like comparison between human reviewers and automatic verifiers possible.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

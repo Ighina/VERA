@@ -7,16 +7,10 @@ Uses the DeepSeek API (compatible with the OpenAI client).
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
 
 from openai import OpenAI
 
-from vera.providers.base import BaseProvider, ErrorResult, ProviderConfig
-from vera.providers.prompts import (
-    build_system_prompt,
-    build_user_prompt,
-    parse_response,
-)
+from vera.providers.base import BaseProvider, ProviderConfig
 
 logger = logging.getLogger(__name__)
 
@@ -24,43 +18,38 @@ DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 
 
 class DeepSeekProvider(BaseProvider):
-    """Error extraction via the DeepSeek API."""
+    """Chat completions via the DeepSeek API."""
 
     def __init__(self, config: ProviderConfig):
         super().__init__(config)
-        model = config.model or "deepseek-chat"
+        self._model = config.model or "deepseek-chat"
         base_url = config.extra.get("base_url", DEEPSEEK_BASE_URL)
         self._client = OpenAI(api_key=config.api_key, base_url=base_url)
-        self._model = model
 
     @property
     def name(self) -> str:
-        return "deepseek"
+        return f"deepseek/{self._model}"
 
-    def extract_errors(
-        self,
-        paper_id: str,
-        paper_text: str,
-        review_text: str,
-        taxonomy: List[Dict[str, Any]],
-    ) -> List[ErrorResult]:
-        system_prompt = build_system_prompt(taxonomy)
-        user_prompt = build_user_prompt(paper_text, review_text)
-
-        try:
-            response = self._client.chat.completions.create(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=self.config.temperature,
-                max_tokens=self.config.max_tokens,
+    def _complete(self, system_prompt: str, user_prompt: str) -> str:
+        response = self._client.chat.completions.create(
+            model=self._model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=self.config.temperature,
+            max_tokens=self.config.max_tokens,
+        )
+        choice = response.choices[0]
+        if choice.finish_reason == "length":
+            # A truncated reply is unparseable JSON, which downstream is
+            # indistinguishable from "this paper has no errors".  Reasoning
+            # models spend the budget before answering, so say so loudly.
+            details = getattr(response.usage, "completion_tokens_details", None)
+            logger.warning(
+                "%s: response truncated at max_tokens=%d (reasoning tokens: %s) — "
+                "raise --max-tokens or this unit yields nothing",
+                self.name, self.config.max_tokens,
+                getattr(details, "reasoning_tokens", "?"),
             )
-        except Exception:
-            logger.exception("DeepSeek API call failed for %s", paper_id)
-            return []
-
-        raw = response.choices[0].message.content or ""
-        parsed = parse_response(raw, paper_id, self.name)
-        return [ErrorResult(**p) for p in parsed]
+        return choice.message.content or ""

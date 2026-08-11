@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -26,6 +27,7 @@ SAMPLE_SCHEMA = {
     "paper_id": str,
     "full_text": str,
     "full_review": str,
+    "reviews": list,   # per-reviewer blocks: [{reviewer_id, text, scores}]
     "metadata": dict,
 }
 
@@ -43,15 +45,20 @@ def _paste_sections(sections: List[Dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
-def _paste_reviews(reviews: List[Dict[str, Any]]) -> str:
-    """Concatenate review comments into one continuous string.
+def _split_reviews(reviews: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Render each review separately.
 
-    Each review's ``comments`` field is the main free-text content.
-    We also include numeric scores when present (prefixed for clarity).
+    Reviewer-level isolation is required by the "in the wild" mining stage
+    (REVISED_PLAN.md §E1): errors must be extracted from one reviewer's
+    text at a time, so that reviewer-vs-reviewer coverage is measurable.
+
+    Each review's ``comments`` field is the main free-text content; numeric
+    and categorical scores are rendered as bullet lines above it.
     """
-    blocks: List[str] = []
+    blocks: List[Dict[str, Any]] = []
     for i, rev in enumerate(reviews):
         lines: List[str] = [f"### Review {i + 1}"]
+        scores: Dict[str, Any] = {}
         # Numeric / categorical scores first
         for key in sorted(rev):
             if key in ("comments", "is_meta_review", "IS_META_REVIEW"):
@@ -59,12 +66,42 @@ def _paste_reviews(reviews: List[Dict[str, Any]]) -> str:
             val = rev[key]
             if val is not None:
                 lines.append(f"- **{key}**: {val}")
+                scores[key] = val
         # Then the free-text comment
         comment = rev.get("comments") or ""
         if comment.strip():
             lines.append(f"\n{comment}")
-        blocks.append("\n".join(lines))
-    return "\n\n---\n\n".join(blocks)
+        blocks.append({
+            "reviewer_id": f"R{i + 1}",
+            "text": "\n".join(lines),
+            "scores": scores,
+        })
+    return blocks
+
+
+def join_reviews(blocks: List[Dict[str, Any]]) -> str:
+    """Concatenate per-reviewer blocks into the legacy ``full_review`` blob."""
+    return "\n\n---\n\n".join(b["text"] for b in blocks)
+
+
+def split_full_review(full_review: str) -> List[Dict[str, Any]]:
+    """Recover per-reviewer blocks from a concatenated ``full_review``.
+
+    Fallback for pre-converted datasets that only carry the legacy blob.
+    Splits on the ``### Review k`` headings emitted by our own loaders; if
+    none are present the whole blob is treated as a single review.
+    """
+    text = (full_review or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"\n\s*-{3,}\s*\n(?=###\s*Review\b)", text)
+    if len(parts) == 1:
+        parts = re.split(r"(?m)^(?=###\s*Review\b)", text)
+    parts = [p.strip() for p in parts if p.strip()]
+    return [
+        {"reviewer_id": f"R{i + 1}", "text": p, "scores": {}}
+        for i, p in enumerate(parts)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -230,9 +267,10 @@ def _process_one(
         logger.debug("Skipping %s: text too short (%d chars)", paper_id, len(full_text))
         return None
 
-    # --- Build full_review from review comments ---
+    # --- Build per-reviewer blocks (+ the legacy concatenated blob) ---
     reviews = review_data.get("reviews") or []
-    full_review = _paste_reviews(reviews)
+    review_blocks = _split_reviews(reviews)
+    full_review = join_reviews(review_blocks)
 
     if require_reviews and not full_review.strip():
         logger.debug("Skipping %s: empty review", paper_id)
@@ -259,6 +297,7 @@ def _process_one(
         "paper_id": f"{conference}/{paper_id}",
         "full_text": full_text.strip(),
         "full_review": full_review.strip(),
+        "reviews": review_blocks,
         "metadata": metadata,
     }
 
