@@ -258,8 +258,16 @@ class WildPipeline:
             user_prompt = prompts.build_verification_user_prompt(
                 paper_text, paper_title=ctx["paper_title"]
             )
+            # The revision the model read is part of the unit's identity: the
+            # same paper at two revisions is two different documents, and
+            # without this a version A/B would be skipped wholesale by resume
+            # and its records would be indistinguishable in storage.
+            # "paper" is kept for unversioned runs so existing ledgers resume.
+            version = str(provenance.get("paper_version") or "")
+            source_id = f"paper@{version}" if version else "paper"
+
             for provider in self.providers:
-                unit: WorkUnit = (paper_id, condition, "paper", provider.name)
+                unit: WorkUnit = (paper_id, condition, source_id, provider.name)
                 if unit in done:
                     continue
                 raw = provider.complete(system_prompt, user_prompt, context=paper_id)
@@ -267,11 +275,13 @@ class WildPipeline:
                     raw,
                     paper_id=paper_id,
                     source="paper",
-                    source_id="paper",
+                    source_id=source_id,
                     extractor=provider.name,
                     condition=condition,
                     metadata=ctx,
                 )
+                for record in records:
+                    record.variant = version
                 # The verification conditions ask only for errors; a stray
                 # non-error objection is dropped rather than silently counted.
                 dropped = [r for r in records if not r.is_error]
